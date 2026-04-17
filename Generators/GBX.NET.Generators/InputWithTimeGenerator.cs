@@ -1,4 +1,5 @@
-﻿using Microsoft.CodeAnalysis;
+using GBX.NET.Generators.Core;
+using Microsoft.CodeAnalysis;
 using System.Text;
 
 namespace GBX.NET.Generators;
@@ -9,40 +10,23 @@ public class InputWithTimeGenerator : IIncrementalGenerator
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var namesAndContents = context.CompilationProvider.Select(GetTypeSymbols);
-
         context.RegisterSourceOutput(namesAndContents, GenerateSource);
     }
 
-    private IEnumerable<INamedTypeSymbol> GetTypeSymbols(Compilation compilation, CancellationToken token)
+    private static IEnumerable<INamedTypeSymbol> GetTypeSymbols(Compilation compilation, CancellationToken token)
     {
-        var enginesNamespace = compilation.GlobalNamespace.GetNamespaceMembers()
-            .FirstOrDefault(x => x.Name == "GBX")
-            .GetNamespaceMembers()
-            .FirstOrDefault(x => x.Name == "NET")
-            .GetNamespaceMembers()
-            .FirstOrDefault(x => x.Name == "Inputs");
+        var inputsNs = NamespaceHelper.GetInputsNamespace(compilation);
+        if (inputsNs is null) yield break;
 
-        foreach (var typeSymbol in RecurseNamespaces(enginesNamespace).SelectMany(x => x.GetTypeMembers())
-            .Where(x => x.IsValueType && x.Interfaces.Any(x => x.Name.StartsWith("IInput"))))
+        foreach (var typeSymbol in NamespaceHelper.RecurseNamespaces(inputsNs)
+            .SelectMany(x => x.GetTypeMembers())
+            .Where(x => x.IsValueType && x.Interfaces.Any(i => i.Name.StartsWith("IInput"))))
         {
             yield return typeSymbol;
         }
     }
 
-    private IEnumerable<INamespaceSymbol> RecurseNamespaces(INamespaceSymbol namespaceSymbol)
-    {
-        yield return namespaceSymbol;
-
-        foreach (var n in namespaceSymbol.GetNamespaceMembers())
-        {
-            foreach (var nn in RecurseNamespaces(n))
-            {
-                yield return nn;
-            }
-        }
-    }
-
-    private void GenerateSource(SourceProductionContext context, IEnumerable<INamedTypeSymbol> inputSymbols)
+    private static void GenerateSource(SourceProductionContext context, IEnumerable<INamedTypeSymbol> inputSymbols)
     {
         var builder = new StringBuilder();
         builder.AppendLine("namespace GBX.NET.Inputs;");

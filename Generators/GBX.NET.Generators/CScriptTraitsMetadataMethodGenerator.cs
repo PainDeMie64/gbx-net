@@ -1,4 +1,5 @@
-﻿using Microsoft.CodeAnalysis;
+using GBX.NET.Generators.Core;
+using Microsoft.CodeAnalysis;
 using System.Collections.Immutable;
 using System.Text;
 
@@ -12,28 +13,21 @@ public class CScriptTraitsMetadataMethodGenerator : IIncrementalGenerator
         var metadata = context.CompilationProvider
             .Select(static (compilation, token) =>
             {
-                var metadataClass = compilation.GlobalNamespace.GetNamespaceMembers()
-                    .FirstOrDefault(x => x.Name == "GBX")
-                    .GetNamespaceMembers()
-                    .FirstOrDefault(x => x.Name == "NET")
-                    .GetNamespaceMembers()
-                    .FirstOrDefault(x => x.Name == "Engines")
-                    .GetNamespaceMembers()
-                    .FirstOrDefault(x => x.Name == "Script")
-                    .GetTypeMembers()
-                    .FirstOrDefault(x => x.Name == "CScriptTraitsMetadata") ?? throw new Exception("CScriptTraitsMetadata not found.");
+                var scriptNs = NamespaceHelper.GetEnginesNamespace(compilation)?
+                    .GetNamespaceMembers().FirstOrDefault(x => x.Name == "Script");
 
-                var enumScriptType = metadataClass
-                    .GetMembers()
+                var metadataClass = scriptNs?.GetTypeMembers()
+                    .FirstOrDefault(x => x.Name == "CScriptTraitsMetadata")
+                    ?? throw new Exception("CScriptTraitsMetadata not found.");
+
+                var enumScriptType = metadataClass.GetMembers()
                     .OfType<INamedTypeSymbol>()
-                    .FirstOrDefault(x => x.Name == "EScriptType") ?? throw new Exception("EScriptType not found.");
+                    .FirstOrDefault(x => x.Name == "EScriptType")
+                    ?? throw new Exception("EScriptType not found.");
 
-                var enumScriptTypeMembers = enumScriptType
-                   .GetMembers()
-                   .OfType<IFieldSymbol>()
-                   .ToImmutableList();
-
-                return enumScriptTypeMembers;
+                return enumScriptType.GetMembers()
+                    .OfType<IFieldSymbol>()
+                    .ToImmutableList();
             });
 
         context.RegisterSourceOutput(metadata, GenerateSource);
@@ -55,13 +49,21 @@ public partial class CScriptTraitsMetadata
         {
             var enumName = member.Name;
             var mapped = MapEnumToType(enumName);
+            if (mapped is null) continue;
 
-            if (mapped is null)
-            {
-                continue;
-            }
+            AppendSingleTypeMembers(builder, enumName, mapped);
+        }
 
-            builder.AppendLine($@"    /// <summary>
+        AppendCrossTypeMembers(builder, enumScriptTypeMembers);
+
+        builder.AppendLine("}");
+
+        context.AddSource($"CScriptTraitsMetadata.g.cs", builder.ToString());
+    }
+
+    private static void AppendSingleTypeMembers(StringBuilder builder, string enumName, string mapped)
+    {
+        builder.AppendLine($@"    /// <summary>
     /// Declares a metadata variable as <c>{enumName}</c>.
     /// </summary>
     /// <param name=""name"">The name of the variable.</param>
@@ -199,27 +201,21 @@ public partial class CScriptTraitsMetadata
         return val is not null;
     }}
 ");
-        }
+    }
 
+    private static void AppendCrossTypeMembers(StringBuilder builder, ImmutableList<IFieldSymbol> enumScriptTypeMembers)
+    {
         foreach (var keyMember in enumScriptTypeMembers)
         {
             var keyEnumName = keyMember.Name;
             var mappedKey = MapEnumToType(keyEnumName);
-
-            if (mappedKey is null)
-            {
-                continue;
-            }
+            if (mappedKey is null) continue;
 
             foreach (var valueMember in enumScriptTypeMembers)
             {
                 var valueEnumName = valueMember.Name;
                 var mappedValue = MapEnumToType(valueEnumName);
-
-                if (mappedValue is null)
-                {
-                    continue;
-                }
+                if (mappedValue is null) continue;
 
                 builder.AppendLine($@"    /// <summary>
     /// Declares a metadata associative array variable as <c>{valueEnumName}[{keyEnumName}]</c>.
@@ -256,10 +252,6 @@ public partial class CScriptTraitsMetadata
 ");
             }
         }
-
-        builder.AppendLine("}");
-
-        context.AddSource($"CScriptTraitsMetadata.g.cs", builder.ToString());
     }
 
     private static string? MapEnumToType(string fieldName) => fieldName switch
