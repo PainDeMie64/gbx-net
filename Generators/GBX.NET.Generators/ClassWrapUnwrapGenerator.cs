@@ -1,8 +1,8 @@
-﻿using Microsoft.CodeAnalysis;
+using GBX.NET.Generators.Core;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Text;
 
 namespace GBX.NET.Generators;
 
@@ -13,10 +13,8 @@ public class ClassWrapUnwrapGenerator : IIncrementalGenerator
     {
         var wrapContents = context.AdditionalTextsProvider
             .Where(static file =>
-            {
-                return file.Path.EndsWith("Wrap.txt") && Path.GetDirectoryName(file.Path).EndsWith("Resources");
-            })
-            .Select((additionalText, cancellationToken) =>
+                file.Path.EndsWith("Wrap.txt") && Path.GetDirectoryName(file.Path).EndsWith("Resources"))
+            .Select(static (additionalText, cancellationToken) =>
             {
                 var text = additionalText.GetText(cancellationToken) ?? throw new Exception("Could not get text from file.");
                 return text.Lines;
@@ -24,77 +22,70 @@ public class ClassWrapUnwrapGenerator : IIncrementalGenerator
 
         var unwrapContents = context.AdditionalTextsProvider
             .Where(static file =>
-            {
-                return file.Path.EndsWith("Unwrap.txt") && Path.GetDirectoryName(file.Path).EndsWith("Resources");
-            })
-            .Select((additionalText, cancellationToken) =>
+                file.Path.EndsWith("Unwrap.txt") && Path.GetDirectoryName(file.Path).EndsWith("Resources"))
+            .Select(static (additionalText, cancellationToken) =>
             {
                 var text = additionalText.GetText(cancellationToken) ?? throw new Exception("Could not get text from file.");
                 return text.Lines;
             });
 
-        context.RegisterSourceOutput(wrapContents, GenerateWrapSource);
-        context.RegisterSourceOutput(unwrapContents, GenerateUnwrapSource);
+        context.RegisterSourceOutput(wrapContents, (ctx, lines) => GenerateSource(ctx, lines, "Wrap"));
+        context.RegisterSourceOutput(unwrapContents, (ctx, lines) => GenerateSource(ctx, lines, "Unwrap"));
     }
 
-    private static ImmutableDictionary<uint, uint> GetClassIdDict(TextLineCollection lines)
+    private static void GenerateSource(SourceProductionContext context, TextLineCollection lines, string name)
+    {
+        var classIdDict = ParseMappings(lines);
+        var w = new SourceWriter();
+
+        w.WriteLine("namespace GBX.NET.Managers;");
+        w.WriteLine();
+        w.WriteLine("public static partial class ClassManager");
+        w.OpenBlock();
+
+        w.WriteIndented("internal static partial uint ");
+        w.Write(name);
+        w.WriteLineNoIndent("(uint classId)");
+        w.OpenBlock();
+        w.WriteLine("var chunkPart = classId & 0x00000FFF;");
+        w.WriteLine("var classPart = classId & 0xFFFFF000;");
+        w.WriteLine();
+        w.WriteLine("switch (classPart)");
+        w.OpenBlock();
+
+        foreach (var pair in classIdDict)
+        {
+            w.WriteIndented("case ");
+            w.WriteHex(pair.Key);
+            w.Write(": classPart = ");
+            w.WriteHex(pair.Value);
+            w.WriteLineNoIndent("; break;");
+        }
+
+        w.CloseBlock();
+        w.WriteLine();
+        w.WriteLine("return classPart | chunkPart;");
+        w.CloseBlock();
+        w.CloseBlock();
+
+        context.AddSource($"ClassManager.{name}", w.ToString());
+    }
+
+    private static ImmutableDictionary<uint, uint> ParseMappings(TextLineCollection lines)
     {
         var dict = ImmutableDictionary.CreateBuilder<uint, uint>();
 
         foreach (var line in lines)
         {
             var split = line.ToString().Split(' ');
-
             if (split.Length != 2) continue;
 
-            if (!uint.TryParse(split[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var classId)) continue;
-            if (!uint.TryParse(split[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkId)) continue;
+            if (!uint.TryParse(split[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var from)) continue;
+            if (!uint.TryParse(split[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var to)) continue;
 
-            dict.Add(classId, chunkId);
+            dict.Add(from, to);
         }
 
         return dict.ToImmutable();
-    }
-
-    private void GenerateSource(SourceProductionContext context, TextLineCollection lines, string name)
-    {
-        var classIdDict = GetClassIdDict(lines);
-
-        var builder = new StringBuilder();
-
-        builder.AppendLine("namespace GBX.NET.Managers;");
-        builder.AppendLine();
-        builder.AppendLine("public static partial class ClassManager");
-        builder.AppendLine("{");
-        builder.AppendLine($"    internal static partial uint {name}(uint classId)");
-        builder.AppendLine("    {");
-        builder.AppendLine("        var chunkPart = classId & 0x00000FFF;");
-        builder.AppendLine("        var classPart = classId & 0xFFFFF000;");
-        builder.AppendLine();
-        builder.AppendLine("        switch (classPart)");
-        builder.AppendLine("        {");
-
-        foreach (var pair in classIdDict)
-        {
-            builder.AppendLine($"            case 0x{pair.Key:X8}: classPart = 0x{pair.Value:X8}; break;");
-        }
-
-        builder.AppendLine("        }");
-        builder.AppendLine();
-        builder.AppendLine("        return classPart | chunkPart;");
-        builder.AppendLine("    }");
-        builder.AppendLine("}");
-
-        context.AddSource($"ClassManager.{name}", builder.ToString());
-    }
-
-    private void GenerateWrapSource(SourceProductionContext context, TextLineCollection lines)
-    {
-        GenerateSource(context, lines, "Wrap");
-    }
-
-    private void GenerateUnwrapSource(SourceProductionContext context, TextLineCollection lines)
-    {
-        GenerateSource(context, lines, "Unwrap");
     }
 }

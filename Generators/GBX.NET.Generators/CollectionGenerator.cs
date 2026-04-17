@@ -1,6 +1,6 @@
-﻿using Microsoft.CodeAnalysis.Text;
+using GBX.NET.Generators.Core;
 using Microsoft.CodeAnalysis;
-using System.Text;
+using Microsoft.CodeAnalysis.Text;
 
 namespace GBX.NET.Generators;
 
@@ -11,10 +11,8 @@ public class CollectionGenerator : IIncrementalGenerator
     {
         var contents = context.AdditionalTextsProvider
             .Where(static file =>
-            {
-                return file.Path.EndsWith("CollectionId.txt") && Path.GetDirectoryName(file.Path).EndsWith("Resources");
-            })
-            .Select((additionalText, cancellationToken) =>
+                file.Path.EndsWith("CollectionId.txt") && Path.GetDirectoryName(file.Path).EndsWith("Resources"))
+            .Select(static (additionalText, cancellationToken) =>
             {
                 var text = additionalText.GetText(cancellationToken) ?? throw new Exception("Could not get text from file.");
                 return text.Lines;
@@ -23,42 +21,57 @@ public class CollectionGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(contents, GenerateSource);
     }
 
-    private void GenerateSource(SourceProductionContext context, TextLineCollection lines)
+    private static void GenerateSource(SourceProductionContext context, TextLineCollection lines)
     {
-        var builder = new StringBuilder();
+        var entries = ParseEntries(lines);
+        var w = new SourceWriter();
 
-        builder.AppendLine("using System.Collections.Immutable;");
-        builder.AppendLine();
-        builder.AppendLine("namespace GBX.NET.Managers;");
-        builder.AppendLine();
-        builder.AppendLine("public static partial class CollectionManager");
-        builder.AppendLine("{");
-        builder.AppendLine("    public static ImmutableDictionary<int, string> Collections { get; } = new Dictionary<int, string>()");
-        builder.AppendLine("    {");
+        w.WriteLine("using System.Collections.Immutable;");
+        w.WriteLine();
+        w.WriteLine("namespace GBX.NET.Managers;");
+        w.WriteLine();
+        w.WriteLine("public static partial class CollectionManager");
+        w.OpenBlock();
 
+        w.WriteLine("public static ImmutableDictionary<int, string> Collections { get; } = new Dictionary<int, string>()");
+        w.OpenBlock();
+        foreach (var (id, name) in entries)
+        {
+            w.WriteIndented("[");
+            w.Write(id);
+            w.Write("] = \"");
+            w.Write(name);
+            w.WriteLineNoIndent("\",");
+        }
+        w.CloseBlock(".ToImmutableDictionary();");
+        w.WriteLine();
+
+        w.WriteLine("public static partial string? GetName(int id) => id switch");
+        w.OpenBlock();
+        foreach (var (id, name) in entries)
+        {
+            w.WriteIndented("");
+            w.Write(id);
+            w.Write(" => \"");
+            w.Write(name);
+            w.WriteLineNoIndent("\",");
+        }
+        w.WriteLine("_ => CustomCollections.TryGetValue(id, out var v) ? v : null");
+        w.CloseBlock(";");
+
+        w.CloseBlock();
+
+        context.AddSource("CollectionManager", w.ToString());
+    }
+
+    private static List<(int Id, string Name)> ParseEntries(TextLineCollection lines)
+    {
+        var entries = new List<(int, string)>();
         foreach (var line in lines)
         {
-            var split = line.ToString().Split(' ');
-
-            builder.AppendLine($"        [{int.Parse(split[0])}] = \"{split[1]}\",");
+            var parts = line.ToString().Split(' ');
+            entries.Add((int.Parse(parts[0]), parts[1]));
         }
-
-        builder.AppendLine("    }.ToImmutableDictionary();");
-        builder.AppendLine();
-        builder.AppendLine("    public static partial string? GetName(int id) => id switch");
-        builder.AppendLine("    {");
-
-        foreach (var line in lines)
-        {
-            var split = line.ToString().Split(' ');
-
-            builder.AppendLine($"        {int.Parse(split[0])} => \"{split[1]}\",");
-        }
-
-        builder.AppendLine("        _ => CustomCollections.TryGetValue(id, out var v) ? v : null");
-        builder.AppendLine("    };");
-        builder.AppendLine("}");
-
-        context.AddSource("CollectionManager", builder.ToString());
+        return entries;
     }
 }
