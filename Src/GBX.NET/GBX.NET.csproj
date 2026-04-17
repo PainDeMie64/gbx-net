@@ -101,8 +101,13 @@
         <Folder Include="Builders\" />
     </ItemGroup>
 
-    <ItemGroup>
+    <PropertyGroup>
+        <UseGenerators Condition="'$(UseGenerators)' == ''">false</UseGenerators>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(UseGenerators)' == 'true'">
         <ProjectReference Include="..\..\Generators\GBX.NET.Generators\GBX.NET.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+        <Compile Remove="Generated\**\*.cs" />
     </ItemGroup>
 
     <ItemGroup>
