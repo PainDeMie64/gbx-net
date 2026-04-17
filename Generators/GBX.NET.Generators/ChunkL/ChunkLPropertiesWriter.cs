@@ -207,14 +207,6 @@ internal class ChunkLPropertiesWriter
                 sb.AppendLine(";");
             }
 
-            if (!string.IsNullOrWhiteSpace(prop.Description))
-            {
-                sb.AppendLine(indent, "    /// <summary>");
-                sb.Append(indent, "    /// ");
-                sb.AppendLine(prop.Description);
-                sb.AppendLine(indent, "    /// </summary>");
-            }
-
             if (classInfo?.Id is not null && appliedWithChunkDictionary.TryGetValue(propName, out var appliedWithChunks))
             {
                 foreach (var chunkClass in appliedWithChunks)

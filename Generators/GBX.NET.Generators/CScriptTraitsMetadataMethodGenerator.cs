@@ -63,21 +63,11 @@ public partial class CScriptTraitsMetadata
 
     private static void AppendSingleTypeMembers(StringBuilder builder, string enumName, string mapped)
     {
-        builder.AppendLine($@"    /// <summary>
-    /// Declares a metadata variable as <c>{enumName}</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">A value of <see href=""{mapped}""/>.</param>
-    public void Declare(string name, {mapped} value)
+        builder.AppendLine($@"    public void Declare(string name, {mapped} value)
     {{
         Traits[name] = new ScriptTrait<{mapped}>(new ScriptType(EScriptType.{enumName}), value);
     }}
 
-    /// <summary>
-    /// Declares a metadata array variable as <c>{enumName}[Void]</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">Any enumerable of <see href=""{mapped}""/>. It is always reconstructed into a new list.</param>
     public void Declare(string name, IEnumerable<{mapped}> value)
     {{
         Traits[name] = new ScriptArrayTrait(
@@ -115,11 +105,6 @@ public partial class CScriptTraitsMetadata
         return val is not null;
     }}
 
-    /// <summary>
-    /// Declares a metadata associative array variable as <c>Struct[{enumName}]</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">Any dictionary with key of <see href=""{mapped}""/> and value of Struct. It is always reconstructed into a new dictionary.</param>
     public void Declare(string name, IDictionary<{mapped}, ScriptStructTrait> value)
     {{
         Traits[name] = new ScriptDictionaryTrait(
@@ -130,21 +115,11 @@ public partial class CScriptTraitsMetadata
             ));
     }}
 
-    /// <summary>
-    /// Declares a metadata associative array variable as <c>Struct[{enumName}]</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">Any dictionary with key of <see href=""{mapped}""/> and value of Struct builder. It is always reconstructed into a new dictionary.</param>
     public void Declare(string name, IDictionary<{mapped}, ScriptStructTraitBuilder> value)
     {{
         Declare(name, value.ToDictionary(x => x.Key, x => x.Value.Build()));
     }}
 
-    /// <summary>
-    /// Declares a metadata associative array variable as <c>{enumName}[Struct]</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">Any dictionary with key of Struct and value of <see href=""{mapped}""/>. It is always reconstructed into a new dictionary.</param>
     public void Declare(string name, IDictionary<ScriptStructTrait, {mapped}> value)
     {{
         Traits[name] = new ScriptDictionaryTrait(
@@ -155,11 +130,6 @@ public partial class CScriptTraitsMetadata
             ));
     }}
 
-    /// <summary>
-    /// Declares a metadata associative array variable as <c>{enumName}[Struct]</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">Any dictionary with key of Struct builder and value of <see href=""{mapped}""/>. It is always reconstructed into a new dictionary.</param>
     public void Declare(string name, IDictionary<ScriptStructTraitBuilder, {mapped}> value)
     {{
         Declare(name, value.ToDictionary(x => x.Key.Build(), x => x.Value));
@@ -215,12 +185,7 @@ public partial class CScriptTraitsMetadata
                 var mappedValue = MapEnumToType(valueEnumName);
                 if (mappedValue is null) continue;
 
-                builder.AppendLine($@"    /// <summary>
-    /// Declares a metadata associative array variable as <c>{valueEnumName}[{keyEnumName}]</c>.
-    /// </summary>
-    /// <param name=""name"">The name of the variable.</param>
-    /// <param name=""value"">Any dictionary with key of <see href=""{mappedKey}""/> and value of <see href=""{mappedValue}""/>. It is always reconstructed into a new dictionary.</param>
-    public void Declare(string name, IDictionary<{mappedKey}, {mappedValue}> value)
+                builder.AppendLine($@"    public void Declare(string name, IDictionary<{mappedKey}, {mappedValue}> value)
     {{
         Traits[name] = new ScriptDictionaryTrait(
             new ScriptArrayType(new ScriptType(EScriptType.{keyEnumName}), new ScriptType(EScriptType.{valueEnumName})),

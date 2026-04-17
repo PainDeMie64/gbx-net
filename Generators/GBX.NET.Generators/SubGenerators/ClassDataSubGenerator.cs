@@ -32,43 +32,66 @@ internal class ClassDataSubGenerator
             inheritanceInverted[classInfo.Inherits].Add(classInfo.Id.GetValueOrDefault(), classInfo);
         }
 
+        // Group by engine namespace
+        var groups = new Dictionary<string, List<ClassDataModel>>();
         foreach (var classInfoPair in classInfos)
         {
-            try
+            var engine = classInfoPair.Value.Engine;
+            if (!groups.ContainsKey(engine))
+                groups[engine] = new List<ClassDataModel>();
+            groups[engine].Add(classInfoPair.Value);
+        }
+
+        foreach (var group in groups)
+        {
+            var engineSb = new StringBuilder();
+            engineSb.Append("namespace GBX.NET.Engines.");
+            engineSb.Append(group.Key);
+            engineSb.AppendLine();
+            engineSb.AppendLine("{");
+
+            foreach (var classInfo in group.Value)
             {
-                CreateClassCode(context, classInfoPair.Value, classInfos, inheritanceInverted);
+                try
+                {
+                    var classSb = new StringBuilder();
+                    CreateClassCode(classSb, context, classInfo, classInfos, inheritanceInverted);
+                    // Indent each line by 4 spaces and append to engine sb
+                    foreach (var line in classSb.ToString().Split('\n'))
+                    {
+                        if (line.TrimEnd().Length > 0)
+                        {
+                            engineSb.Append("    ");
+                            engineSb.AppendLine(line.TrimEnd());
+                        }
+                        else
+                        {
+                            engineSb.AppendLine();
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        new DiagnosticDescriptor("GBXNETGEN010", "Error while generating class",
+                            "Error while generating class {0}: {1}", "GBX.NET.Generators",
+                            DiagnosticSeverity.Error, isEnabledByDefault: true),
+                        null, classInfo.Name, ex));
+                }
             }
-            catch (Exception ex)
-            {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    new DiagnosticDescriptor(
-                    "GBXNETGEN010",
-                    "Error while generating class",
-                    "Error while generating class {0}: {1}",
-                    "GBX.NET.Generators",
-                    DiagnosticSeverity.Error,
-                    isEnabledByDefault: true),
-                    null,
-                    classInfoPair.Value.Name,
-                    ex));
-            }
+
+            engineSb.AppendLine("}");
+            context.AddSource($"Engines/{group.Key}", engineSb.ToString());
         }
     }
 
     private static void CreateClassCode(
+        StringBuilder sb,
         SourceProductionContext context,
         ClassDataModel classInfo,
         ImmutableDictionary<string, ClassDataModel> classInfos,
         Dictionary<string, Dictionary<uint, ClassDataModel>> inheritanceInverted)
     {
-        var sb = new StringBuilder();
-
-        sb.Append("namespace GBX.NET.Engines.");
-        sb.Append(classInfo.Engine);
-        sb.AppendLine(";");
-
-        sb.AppendLine();
-
         if (classInfo.Id is null)
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -103,17 +126,13 @@ internal class ClassDataSubGenerator
             AppendStaticIdMemberLine(sb, classInfo.Id.Value, typeInfo, context);
         }
 
-        sb.AppendLine();
         foreach (var additionalCodePiece in additionalCodePieces)
         {
             sb.AppendLine(indent: 1, additionalCodePiece);
         }
 
-        sb.AppendLine();
         var alreadyExistingProperties = typeInfo.Properties
             .ToDictionary(x => x.Name) ?? [];
-
-        sb.AppendLine();
 
         var propWriter = new ChunkLPropertiesWriter(sb, classInfo, classInfo.NamelessArchive, alreadyExistingProperties, indent: 0, archiveStructureKind == 1, privateSet, context);
         propWriter.Append();
@@ -131,19 +150,13 @@ internal class ClassDataSubGenerator
 
         AppendChunksLine(sb, classInfo, typeInfo, classInfos, classInfo.Archives, context);
 
-        sb.AppendLine();
         AppendArchivesLine(sb, classInfo, classInfos, classInfo.Archives, context);
 
-        sb.AppendLine();
         AppendEnumsLine(sb, classInfo, context);
-
-        sb.AppendLine();
 
         AppendChunkMethodsLine(sb, classInfo, typeInfo);
 
         sb.AppendLine("}");
-
-        context.AddSource($"Engines/{classInfo.Name}", sb.ToString());
     }
 
     private static void AppendClassDefinitionLine(
@@ -153,20 +166,8 @@ internal class ClassDataSubGenerator
         ImmutableDictionary<string, ClassDataModel> classInfos,
         out ImmutableList<string> additionalCodePieces)
     {
-        if (!string.IsNullOrWhiteSpace(classInfo.Description))
-        {
-            sb.AppendLine("/// <summary>");
-            sb.Append("/// ");
-            sb.AppendLine(classInfo.Description);
-            sb.AppendLine("/// </summary>");
-        }
-
         if (classInfo.Id.HasValue)
         {
-            sb.Append("/// <remarks>ID: 0x");
-            sb.Append(classInfo.Id.Value.ToString("X8"));
-            sb.AppendLine("</remarks>");
-
             if (!classInfo.TypeInfo.HasClassAttribute)
             {
                 sb.Append($"[Class(0x");
@@ -359,11 +360,6 @@ internal class ClassDataSubGenerator
 
     private static void AppendDefaultCtorLine(StringBuilder sb, string className)
     {
-        sb.AppendLine("    /// <summary>");
-        sb.Append("    /// Creates a new instance of <see cref=\"");
-        sb.Append(className);
-        sb.AppendLine("\"/> with no chunks inside (no data will be serialized).");
-        sb.AppendLine("    /// </summary>");
         sb.Append("    public ");
         sb.Append(className);
         sb.AppendLine("() { }");
@@ -558,14 +554,6 @@ internal class ClassDataSubGenerator
 
             sb.AppendLine();
 
-            if (!string.IsNullOrEmpty(enumInfo.Value.ChunkLDefinition.Description))
-            {
-                sb.AppendLine("    /// <summary>");
-                sb.Append("    /// ");
-                sb.AppendLine(enumInfo.Value.ChunkLDefinition.Description);
-                sb.AppendLine("    /// </summary>");
-            }
-
             sb.Append("    public enum ");
             sb.Append(enumInfo.Key);
             sb.AppendLine();
@@ -573,14 +561,6 @@ internal class ClassDataSubGenerator
 
             foreach (var member in enumInfo.Value.ChunkLDefinition.Values)
             {
-                if (!string.IsNullOrEmpty(member.Description))
-                {
-                    sb.AppendLine("        /// <summary>");
-                    sb.Append("        /// ");
-                    sb.AppendLine(member.Description);
-                    sb.AppendLine("        /// </summary>");
-                }
-
                 sb.Append("        ");
                 sb.Append(member.Name);
 
@@ -717,8 +697,6 @@ internal class ClassDataSubGenerator
             AppendChunkLine(sb, chunk.Value, isHeaderChunk: true, classTypeInfo, classInfo, classInfos, archiveInfos, context);
         }
 
-        sb.AppendLine();
-
         foreach (var chunk in classInfo.Chunks.OrderBy(x => x.Key))
         {
             AppendChunkLine(sb, chunk.Value, isHeaderChunk: false, classTypeInfo, classInfo, classInfos, archiveInfos, context);
@@ -752,44 +730,6 @@ internal class ClassDataSubGenerator
         var chunkTypeInfo = chunk.TypeInfo;
 
         sb.AppendLine();
-        sb.AppendLine("    /// <summary>");
-        sb.Append("    /// ");
-
-        var structName = default(string);
-        _ = chunk.ChunkLDefinition?.Properties.TryGetValue("struct", out structName);
-
-        if (!string.IsNullOrWhiteSpace(structName))
-        {
-            sb.Append('[');
-            sb.Append(structName);
-            sb.Append("] ");
-        }
-
-        sb.Append(classInfo.Name);
-        sb.Append(" 0x");
-        sb.Append((chunk.Id & 0xFFF).ToString("X3"));
-
-        if (isHeaderChunk)
-        {
-            sb.Append(" header");
-        }
-        else if (chunk.IsSkippable)
-        {
-            sb.Append(" skippable");
-        }
-
-        sb.Append(" chunk");
-
-        if (!string.IsNullOrWhiteSpace(chunk.Description))
-        {
-            sb.Append(" (");
-            sb.Append(chunk.Description);
-            sb.Append(')');
-        }
-
-        sb.AppendLine();
-
-        sb.AppendLine("    /// </summary>");
 
         var hasChunkAttribute = chunkTypeInfo.HasClassAttribute; // HasClassAttribute is overloaded for ChunkAttribute in ExtractNested
 
@@ -948,15 +888,12 @@ internal class ClassDataSubGenerator
             if (isHeaderChunk)
             {
                 sb.AppendLine();
-                sb.AppendLine("        /// <inheritdoc />");
                 sb.AppendLine("        public bool IsHeavy { get; set; }");
             }
 
             sb.AppendLine();
-            sb.AppendLine("        /// <inheritdoc />");
             sb.AppendLine("        public bool Ignore => false;");
             sb.AppendLine();
-            sb.AppendLine("        /// <inheritdoc />");
             sb.AppendLine("        public GameVersion GameVersion => GameVersion.Unspecified;");
         }
         else
@@ -964,12 +901,10 @@ internal class ClassDataSubGenerator
             if (isSelfContained)
             {
                 sb.AppendLine();
-                sb.AppendLine("        /// <inheritdoc />");
                 sb.Append("        public ");
                 sb.Append(classInfo.Name);
                 sb.AppendLine(" Node { get; set; } = new();");
                 sb.AppendLine();
-                sb.AppendLine("        /// <inheritdoc />");
                 sb.Append("        IClass ISelfContainedChunk.Node { get => Node; set => Node = (");
                 sb.Append(classInfo.Name);
                 sb.AppendLine("?)value; }");
@@ -978,14 +913,12 @@ internal class ClassDataSubGenerator
             if (chunk.ChunkLDefinition?.Properties.ContainsKey("ignore") == true)
             {
                 sb.AppendLine();
-                sb.AppendLine("        /// <inheritdoc />");
                 sb.AppendLine("        public override bool Ignore => true;");
             }
 
             if (chunk.ChunkLDefinition?.Versions.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("        /// <inheritdoc />");
                 sb.Append("        public override GameVersion GameVersion => ");
 
                 var first = true;
@@ -1131,7 +1064,6 @@ internal class ClassDataSubGenerator
             return;
         }
 
-        sb.AppendLine("        /// <inheritdoc />");
         sb.Append("        public ");
         sb.Append(isStruct ? "readonly" : "override");
         sb.Append(" uint Id => 0x");

@@ -58,14 +58,6 @@ internal sealed class ChunkLFieldsWriter
 
                 var mappedType = prop is ChunkEnum enumProp ? PropertyTypeExtensions.MapType(enumProp.EnumType) : prop.Type.ToCSharpType(isExternal);
 
-                if (!string.IsNullOrWhiteSpace(prop.Description))
-                {
-                    sb.AppendLine(indent, "/// <summary>");
-                    sb.Append(indent, "/// ");
-                    sb.AppendLine(prop.Description);
-                    sb.AppendLine(indent, "/// </summary>");
-                }
-
                 sb.Append(indent, "public ");
                 sb.Append(mappedType);
 
