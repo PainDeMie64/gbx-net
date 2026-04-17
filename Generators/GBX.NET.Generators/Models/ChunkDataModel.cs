@@ -1,5 +1,4 @@
-﻿using ChunkL.Structure;
-using Microsoft.CodeAnalysis;
+using ChunkL.Structure;
 
 namespace GBX.NET.Generators.Models;
 
@@ -8,4 +7,4 @@ internal record ChunkDataModel(
     string? Description,
     bool IsSkippable,
     ChunkDefinition? ChunkLDefinition,
-    INamedTypeSymbol? TypeSymbol);
+    ExtractedTypeInfo TypeInfo);

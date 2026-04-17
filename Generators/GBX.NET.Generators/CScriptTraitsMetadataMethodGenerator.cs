@@ -1,5 +1,6 @@
 using GBX.NET.Generators.Core;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using System.Collections.Immutable;
 using System.Text;
 
@@ -10,30 +11,30 @@ public class CScriptTraitsMetadataMethodGenerator : IIncrementalGenerator
 {
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var metadata = context.CompilationProvider
-            .Select(static (compilation, token) =>
+        var enumMembers = context.SyntaxProvider.CreateSyntaxProvider(
+            predicate: static (node, _) => node is EnumDeclarationSyntax eds && eds.Identifier.Text == "EScriptType",
+            transform: static (ctx, ct) =>
             {
-                var scriptNs = NamespaceHelper.GetEnginesNamespace(compilation)?
-                    .GetNamespaceMembers().FirstOrDefault(x => x.Name == "Script");
+                var enumSyntax = (EnumDeclarationSyntax)ctx.Node;
 
-                var metadataClass = scriptNs?.GetTypeMembers()
-                    .FirstOrDefault(x => x.Name == "CScriptTraitsMetadata")
-                    ?? throw new Exception("CScriptTraitsMetadata not found.");
+                // Verify it's inside CScriptTraitsMetadata by checking ancestors
+                var parent = enumSyntax.Parent;
+                if (parent is not ClassDeclarationSyntax cds || cds.Identifier.Text != "CScriptTraitsMetadata")
+                    return default(EquatableArray<string>);
 
-                var enumScriptType = metadataClass.GetMembers()
-                    .OfType<INamedTypeSymbol>()
-                    .FirstOrDefault(x => x.Name == "EScriptType")
-                    ?? throw new Exception("EScriptType not found.");
+                // Extract member names from syntax - no semantic model needed
+                var members = enumSyntax.Members
+                    .Select(m => m.Identifier.Text)
+                    .ToImmutableArray();
 
-                return enumScriptType.GetMembers()
-                    .OfType<IFieldSymbol>()
-                    .ToImmutableList();
-            });
+                return new EquatableArray<string>(members);
+            })
+            .Where(static x => x.Length > 0);
 
-        context.RegisterSourceOutput(metadata, GenerateSource);
+        context.RegisterImplementationSourceOutput(enumMembers, GenerateSource);
     }
 
-    public static void GenerateSource(SourceProductionContext context, ImmutableList<IFieldSymbol> enumScriptTypeMembers)
+    private static void GenerateSource(SourceProductionContext context, EquatableArray<string> enumScriptTypeMembers)
     {
         var builder = new StringBuilder(@"using System.Diagnostics.CodeAnalysis;
 
@@ -45,9 +46,8 @@ public partial class CScriptTraitsMetadata
 {
 ");
 
-        foreach (var member in enumScriptTypeMembers)
+        foreach (var enumName in enumScriptTypeMembers)
         {
-            var enumName = member.Name;
             var mapped = MapEnumToType(enumName);
             if (mapped is null) continue;
 
@@ -72,7 +72,7 @@ public partial class CScriptTraitsMetadata
     {{
         Traits[name] = new ScriptTrait<{mapped}>(new ScriptType(EScriptType.{enumName}), value);
     }}
-    
+
     /// <summary>
     /// Declares a metadata array variable as <c>{enumName}[Void]</c>.
     /// </summary>
@@ -203,17 +203,15 @@ public partial class CScriptTraitsMetadata
 ");
     }
 
-    private static void AppendCrossTypeMembers(StringBuilder builder, ImmutableList<IFieldSymbol> enumScriptTypeMembers)
+    private static void AppendCrossTypeMembers(StringBuilder builder, EquatableArray<string> enumScriptTypeMembers)
     {
-        foreach (var keyMember in enumScriptTypeMembers)
+        foreach (var keyEnumName in enumScriptTypeMembers)
         {
-            var keyEnumName = keyMember.Name;
             var mappedKey = MapEnumToType(keyEnumName);
             if (mappedKey is null) continue;
 
-            foreach (var valueMember in enumScriptTypeMembers)
+            foreach (var valueEnumName in enumScriptTypeMembers)
             {
-                var valueEnumName = valueMember.Name;
                 var mappedValue = MapEnumToType(valueEnumName);
                 if (mappedValue is null) continue;
 

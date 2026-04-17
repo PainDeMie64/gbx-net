@@ -33,16 +33,53 @@ public partial class ClassChunkLMixedGenerator : IIncrementalGenerator
                 }
             });
 
-        var gbxClasses = context.CompilationProvider
-            .SelectMany(static (compilation, token) =>
+        // Build a class index from compilation: maps class name -> EngineClassData (with nested types).
+        // This is a SINGLE value that changes when any engine class changes.
+        var classIndex = context.CompilationProvider
+            .Select(static (compilation, token) =>
             {
-                return NamespaceHelper.GetAllEngineClasses(compilation).ToImmutableList();
+                var builder = ImmutableDictionary.CreateBuilder<string, EngineClassData>();
+
+                foreach (var engineClass in NamespaceHelper.GetAllEngineClasses(compilation))
+                {
+                    token.ThrowIfCancellationRequested();
+
+                    var classInfo = SymbolExtractor.Extract(engineClass);
+
+                    var nestedBuilder = ImmutableDictionary.CreateBuilder<string, ExtractedTypeInfo>();
+                    foreach (var nested in engineClass.GetTypeMembers())
+                    {
+                        var key = nested.Name + (nested.IsGenericType ? "<>" : "");
+                        nestedBuilder[key] = SymbolExtractor.ExtractNested(nested);
+                    }
+
+                    builder[engineClass.Name] = new EngineClassData(classInfo, nestedBuilder.ToImmutable());
+                }
+
+                return (ImmutableDictionary<string, EngineClassData>)builder.ToImmutable();
             });
 
-        var combined = chunklFiles.Collect().Combine(gbxClasses.Collect());
+        // Each chunkl file is combined individually with classIndex then transformed into a ClassDataModel.
+        var chunklModels = chunklFiles
+            .Combine(classIndex)
+            .Select(static (pair, token) =>
+            {
+                var chunklFile = pair.Left;
+                var index = pair.Right;
+                return BuildChunkLClassModel(chunklFile, index);
+            });
 
-        var transformed = combined.Select(static (pair, token) =>
-            BuildClassModels(pair.Left, pair.Right));
+        // Collect all models for cross-class outputs.
+        var allModels = chunklModels.Collect()
+            .Select(static (models, token) =>
+            {
+                var builder = ImmutableDictionary.CreateBuilder<string, ClassDataModel>();
+                foreach (var model in models)
+                {
+                    builder[model.Name] = model;
+                }
+                return (ImmutableDictionary<string, ClassDataModel>)builder.ToImmutable();
+            });
 
         var classIdContents = context.AdditionalTextsProvider
             .Where(static file =>
@@ -54,52 +91,31 @@ public partial class ClassChunkLMixedGenerator : IIncrementalGenerator
                 return text.ToString();
             });
 
-        var transformedWithClassIdTxt = transformed.Combine(classIdContents.Collect());
+        var allModelsWithClassIdTxt = allModels.Combine(classIdContents.Collect());
 
-        context.RegisterSourceOutput(transformedWithClassIdTxt, ClassManagerGetNameIdSubGenerator.GenerateGetNameSource);
-        context.RegisterSourceOutput(transformedWithClassIdTxt, ClassManagerGetNameIdSubGenerator.GenerateGetIdSource);
-        context.RegisterSourceOutput(transformed, ClassDataSubGenerator.GenerateSource);
-        context.RegisterSourceOutput(transformed, ClassManagerSubGenerator.GenerateSource);
+        context.RegisterSourceOutput(allModelsWithClassIdTxt, ClassManagerGetNameIdSubGenerator.GenerateGetNameSource);
+        context.RegisterSourceOutput(allModelsWithClassIdTxt, ClassManagerGetNameIdSubGenerator.GenerateGetIdSource);
+        context.RegisterSourceOutput(allModels, ClassDataSubGenerator.GenerateSource);
+        context.RegisterSourceOutput(allModels, ClassManagerSubGenerator.GenerateSource);
     }
 
-    private static ImmutableDictionary<string, ClassDataModel> BuildClassModels(
-        ImmutableArray<ChunkLFile> chunklFiles,
-        ImmutableArray<INamedTypeSymbol> gbxClasses)
+    private static ClassDataModel BuildChunkLClassModel(
+        ChunkLFile chunklFile,
+        ImmutableDictionary<string, EngineClassData> classIndex)
     {
-        var classModels = ImmutableDictionary.CreateBuilder<string, ClassDataModel>();
-        var alreadyAdded = new HashSet<string>();
-        var gbxClassDict = gbxClasses.ToImmutableDictionary(x => x.Name);
-
-        foreach (var chunklFile in chunklFiles)
-            AddChunkLClass(classModels, alreadyAdded, gbxClassDict, chunklFile);
-
-        foreach (var gbxClass in gbxClasses)
-        {
-            if (!alreadyAdded.Contains(gbxClass.Name))
-                AddCodeOnlyClass(classModels, gbxClass);
-        }
-
-        return classModels.ToImmutable();
-    }
-
-    private static void AddChunkLClass(
-        ImmutableDictionary<string, ClassDataModel>.Builder classModels,
-        HashSet<string> alreadyAdded,
-        ImmutableDictionary<string, INamedTypeSymbol> gbxClassDict,
-        ChunkLFile chunklFile)
-    {
-        var symbol = gbxClassDict.GetValueOrDefault(chunklFile.DataModel.Header.Name);
         var name = chunklFile.DataModel.Header.Name;
         var id = chunklFile.DataModel.Header.Id;
 
+        var engineClassData = classIndex.GetValueOrDefault(name);
+        var classInfo = engineClassData?.ClassInfo ?? ExtractedTypeInfo.Empty;
+
         _ = chunklFile.DataModel.Header.Features.TryGetValue("inherits", out var inherits);
-        inherits ??= symbol?.BaseType?.Name ?? "CMwNod";
+        inherits ??= classInfo.BaseTypeName ?? "CMwNod";
         if (inherits == nameof(Object)) inherits = "CMwNod";
         if (name == "CMwNod") inherits = null;
 
-        var nestedTypeSymbols = symbol?.GetTypeMembers()
-            .ToImmutableDictionary(x => x.Name + (x.IsGenericType ? "<>" : ""))
-            ?? ImmutableDictionary<string, INamedTypeSymbol>.Empty;
+        var nestedTypes = engineClassData?.NestedTypes
+            ?? ImmutableDictionary<string, ExtractedTypeInfo>.Empty;
 
         var headerChunkDict = ImmutableDictionary.CreateBuilder<uint, ChunkDataModel>();
         var chunkDict = ImmutableDictionary.CreateBuilder<uint, ChunkDataModel>();
@@ -113,13 +129,13 @@ public partial class ClassChunkLMixedGenerator : IIncrementalGenerator
 
             if (chunkDef.Properties.ContainsKey("header"))
             {
-                var headerChunkSymbol = nestedTypeSymbols.GetValueOrDefault($"HeaderChunk{fullChunkId:X8}");
-                headerChunkDict.Add(fullChunkId, new ChunkDataModel(fullChunkId, description, isSkippable, chunkDef, headerChunkSymbol));
+                var chunkTypeInfo = nestedTypes.GetValueOrDefault($"HeaderChunk{fullChunkId:X8}") ?? ExtractedTypeInfo.Empty;
+                headerChunkDict.Add(fullChunkId, new ChunkDataModel(fullChunkId, description, isSkippable, chunkDef, chunkTypeInfo));
             }
             else
             {
-                var chunkSymbol = nestedTypeSymbols.GetValueOrDefault($"Chunk{fullChunkId:X8}");
-                chunkDict.Add(fullChunkId, new ChunkDataModel(fullChunkId, description, isSkippable, chunkDef, chunkSymbol));
+                var chunkTypeInfo = nestedTypes.GetValueOrDefault($"Chunk{fullChunkId:X8}") ?? ExtractedTypeInfo.Empty;
+                chunkDict.Add(fullChunkId, new ChunkDataModel(fullChunkId, description, isSkippable, chunkDef, chunkTypeInfo));
             }
         }
 
@@ -128,87 +144,24 @@ public partial class ClassChunkLMixedGenerator : IIncrementalGenerator
         {
             if (string.IsNullOrEmpty(archiveDef.Name))
             {
-                namelessArchive = new ArchiveDataModel(archiveDef, symbol);
+                namelessArchive = new ArchiveDataModel(archiveDef, classInfo);
                 continue;
             }
-            var archiveSymbol = nestedTypeSymbols.GetValueOrDefault(archiveDef.Name);
-            archiveDict.Add(archiveDef.Name, new ArchiveDataModel(archiveDef, archiveSymbol));
+            var archiveTypeInfo = nestedTypes.GetValueOrDefault(archiveDef.Name) ?? ExtractedTypeInfo.Empty;
+            archiveDict.Add(archiveDef.Name, new ArchiveDataModel(archiveDef, archiveTypeInfo));
         }
 
         var enums = chunklFile.DataModel.Body.EnumDefinitions
-            .ToImmutableDictionary(x => x.Name, def => new EnumDataModel(def, nestedTypeSymbols.GetValueOrDefault(def.Name)));
+            .ToImmutableDictionary(
+                x => x.Name,
+                def => new EnumDataModel(def, nestedTypes.GetValueOrDefault(def.Name) ?? ExtractedTypeInfo.Empty));
 
-        var isAbstract = chunklFile.DataModel.Header.Features.TryGetValue("abstract", out _) || symbol?.IsAbstract == true;
+        var isAbstract = chunklFile.DataModel.Header.Features.TryGetValue("abstract", out _) || classInfo.IsAbstract;
 
-        classModels.Add(name, new ClassDataModel(
+        return new ClassDataModel(
             name, id, chunklFile.Engine, inherits,
-            chunklFile.DataModel.Header.Description, symbol,
+            chunklFile.DataModel.Header.Description, classInfo,
             headerChunkDict.ToImmutable(), chunkDict.ToImmutable(),
-            ImmutableList<INamedTypeSymbol>.Empty,
-            namelessArchive, archiveDict.ToImmutable(), enums, isAbstract));
-        alreadyAdded.Add(name);
-    }
-
-    private static void AddCodeOnlyClass(
-        ImmutableDictionary<string, ClassDataModel>.Builder classModels,
-        INamedTypeSymbol gbxClass)
-    {
-        var id = gbxClass.GetAttributes()
-            .FirstOrDefault(x => x.AttributeClass?.Name == "ClassAttribute")?
-            .ConstructorArguments[0].Value as uint?;
-
-        var inherits = gbxClass.BaseType?.Name ?? "CMwNod";
-        if (inherits == nameof(Object)) inherits = "CMwNod";
-        if (gbxClass.Name == "CMwNod") inherits = null;
-
-        var nestedTypeSymbols = gbxClass.GetTypeMembers();
-
-        var headerChunkDict = ImmutableDictionary.CreateBuilder<uint, ChunkDataModel>();
-        var chunkDict = ImmutableDictionary.CreateBuilder<uint, ChunkDataModel>();
-        var chunksWithNoId = ImmutableList.CreateBuilder<INamedTypeSymbol>();
-        var archives = ImmutableDictionary.CreateBuilder<string, ArchiveDataModel>();
-
-        var isNamelessArchive = gbxClass.AllInterfaces.Any(x => x.Name is "IReadable" or "IWritable" or "IReadableWritable");
-
-        foreach (var nestedSymbol in nestedTypeSymbols)
-        {
-            if (nestedSymbol.AllInterfaces.Any(x => x.Name == "IChunk"))
-            {
-                var isHeaderChunk = nestedSymbol.AllInterfaces.Any(x => x.Name == "IHeaderChunk");
-                var isSkippableChunk = nestedSymbol.AllInterfaces.Any(x => x.Name == "ISkippableChunk");
-
-                var chunkAttribute = nestedSymbol.GetAttributes()
-                    .FirstOrDefault(x => x.AttributeClass?.Name == "ChunkAttribute");
-
-                var chunkId = chunkAttribute?.ConstructorArguments[0].Value as uint?;
-                var chunkDescription = chunkAttribute?.ConstructorArguments.Length > 1 ? chunkAttribute.ConstructorArguments[1].Value as string : null;
-
-                if (chunkId is null)
-                {
-                    chunksWithNoId.Add(nestedSymbol);
-                    continue;
-                }
-
-                var chunk = new ChunkDataModel(chunkId.Value, chunkDescription, isSkippableChunk, ChunkLDefinition: null, nestedSymbol);
-
-                if (isHeaderChunk)
-                    headerChunkDict.Add(chunkId.Value, chunk);
-                else
-                    chunkDict.Add(chunkId.Value, chunk);
-            }
-
-            if (nestedSymbol.AllInterfaces.Any(x => x.Name is "IReadable" or "IWritable" or "IReadableWritable"))
-                archives.Add(nestedSymbol.Name, new ArchiveDataModel(ChunkLDefinition: null, nestedSymbol));
-        }
-
-        classModels.Add(gbxClass.Name, new ClassDataModel(
-            gbxClass.Name, id, gbxClass.ContainingNamespace.Name, inherits,
-            Description: null, gbxClass,
-            headerChunkDict.ToImmutable(), chunkDict.ToImmutable(),
-            chunksWithNoId.ToImmutable(),
-            isNamelessArchive ? new ArchiveDataModel(ChunkLDefinition: null, gbxClass) : null,
-            archives.ToImmutable(),
-            ImmutableDictionary<string, EnumDataModel>.Empty,
-            gbxClass.IsAbstract));
+            namelessArchive, archiveDict.ToImmutable(), enums, isAbstract);
     }
 }

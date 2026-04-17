@@ -1,4 +1,4 @@
-﻿using ChunkL.Structure;
+using ChunkL.Structure;
 using GBX.NET.Generators.ChunkL;
 using GBX.NET.Generators.Extensions;
 using GBX.NET.Generators.Models;
@@ -48,7 +48,7 @@ internal class ClassDataSubGenerator
                     "GBX.NET.Generators",
                     DiagnosticSeverity.Error,
                     isEnabledByDefault: true),
-                    classInfoPair.Value.TypeSymbol?.Locations.FirstOrDefault(),
+                    null,
                     classInfoPair.Value.Name,
                     ex));
             }
@@ -79,7 +79,7 @@ internal class ClassDataSubGenerator
                 "GBX.NET.Generators",
                 DiagnosticSeverity.Error,
                 isEnabledByDefault: true),
-                classInfo.TypeSymbol?.Locations.FirstOrDefault(),
+                null,
                 classInfo.Name));
         }
 
@@ -88,26 +88,19 @@ internal class ClassDataSubGenerator
 
         if (classInfo.NamelessArchive is not null)
         {
-            var archiveGenOptionsAtt = classInfo.TypeSymbol?
-                .GetAttributes()
-                .FirstOrDefault(x => x.AttributeClass?.Name == "ArchiveGenerationOptionsAttribute");
-
-            archiveStructureKind = (archiveGenOptionsAtt?.NamedArguments
-                .FirstOrDefault(x => x.Key == "StructureKind").Value.Value as int?).GetValueOrDefault();
-
-            privateSet = (archiveGenOptionsAtt?.NamedArguments
-                .FirstOrDefault(x => x.Key == "PrivateSet").Value.Value as bool?).GetValueOrDefault();
+            archiveStructureKind = (classInfo.TypeInfo.ArchiveGenOptions?.StructureKind).GetValueOrDefault();
+            privateSet = classInfo.TypeInfo.ArchiveGenOptions?.PrivateSet ?? false;
         }
 
         AppendClassDefinitionLine(sb, classInfo, archiveStructureKind, classInfos, out var additionalCodePieces);
 
         sb.AppendLine("{");
 
-        var existingMembers = classInfo.TypeSymbol?.GetMembers() ?? [];
+        var typeInfo = classInfo.TypeInfo;
 
         if (classInfo.Id.HasValue)
         {
-            AppendStaticIdMemberLine(sb, classInfo.Id.Value, existingMembers, context);
+            AppendStaticIdMemberLine(sb, classInfo.Id.Value, typeInfo, context);
         }
 
         sb.AppendLine();
@@ -117,7 +110,7 @@ internal class ClassDataSubGenerator
         }
 
         sb.AppendLine();
-        var alreadyExistingProperties = existingMembers.OfType<IPropertySymbol>()
+        var alreadyExistingProperties = typeInfo.Properties
             .ToDictionary(x => x.Name) ?? [];
 
         sb.AppendLine();
@@ -125,7 +118,7 @@ internal class ClassDataSubGenerator
         var propWriter = new ChunkLPropertiesWriter(sb, classInfo, classInfo.NamelessArchive, alreadyExistingProperties, indent: 0, archiveStructureKind == 1, privateSet, context);
         propWriter.Append();
 
-        if (classInfo.TypeSymbol is null || !classInfo.TypeSymbol.Constructors.Any(x => x.Parameters.Length == 0))
+        if (!typeInfo.HasParameterlessCtor)
         {
             sb.AppendLine();
             AppendDefaultCtorLine(sb, classInfo.Name);
@@ -133,34 +126,20 @@ internal class ClassDataSubGenerator
 
         if (classInfo.NamelessArchive?.ChunkLDefinition?.Members.Count > 0)
         {
-            AppendArchiveMethodsLine(sb, classInfo, classInfo.NamelessArchive, existingMembers, classInfos, classInfo.Archives, context, archiveStructureKind, indent: 0, null);
+            AppendArchiveMethodsLine(sb, classInfo, classInfo.NamelessArchive, typeInfo, classInfos, classInfo.Archives, context, archiveStructureKind, indent: 0, null);
         }
 
-        AppendChunksLine(sb, classInfo, existingMembers, classInfos, classInfo.Archives, context);
-
-        foreach (var chunkInfo in classInfo.ChunksWithNoId)
-        {
-            context.ReportDiagnostic(Diagnostic.Create(
-                new DiagnosticDescriptor(
-                "GBXNETGEN002",
-                "Chunk has no ID",
-                "{0} has no ID defined by ChunkAttribute",
-                "GBX.NET.Generators",
-                DiagnosticSeverity.Error,
-                isEnabledByDefault: true),
-                chunkInfo.Locations.FirstOrDefault(),
-                chunkInfo.Name));
-        }
+        AppendChunksLine(sb, classInfo, typeInfo, classInfos, classInfo.Archives, context);
 
         sb.AppendLine();
-        AppendArchivesLine(sb, classInfo, existingMembers, classInfos, classInfo.Archives, context);
+        AppendArchivesLine(sb, classInfo, classInfos, classInfo.Archives, context);
 
         sb.AppendLine();
         AppendEnumsLine(sb, classInfo, context);
 
         sb.AppendLine();
 
-        AppendChunkMethodsLine(sb, classInfo, existingMembers);
+        AppendChunkMethodsLine(sb, classInfo, typeInfo);
 
         sb.AppendLine("}");
 
@@ -188,11 +167,7 @@ internal class ClassDataSubGenerator
             sb.Append(classInfo.Id.Value.ToString("X8"));
             sb.AppendLine("</remarks>");
 
-            var atts = classInfo.TypeSymbol?.GetAttributes() ?? [];
-
-            var hasClassAttribute = atts.Any(x => x.AttributeClass?.Name == "ClassAttribute");
-
-            if (!hasClassAttribute)
+            if (!classInfo.TypeInfo.HasClassAttribute)
             {
                 sb.Append($"[Class(0x");
                 sb.Append(classInfo.Id.Value.ToString("X8"));
@@ -212,13 +187,14 @@ internal class ClassDataSubGenerator
 
         var inheritanceList = new List<string>();
 
-        var existingSymbolDoesNotInherit = classInfo.TypeSymbol is null or { BaseType.Name: nameof(Object) };
+        var typeInfo = classInfo.TypeInfo;
+        var existingSymbolDoesNotInherit = typeInfo == ExtractedTypeInfo.Empty || typeInfo.BaseTypeName == nameof(Object);
         if (existingSymbolDoesNotInherit && classInfo.Name != "CMwNod")
         {
             inheritanceList.Add(classInfo.Inherits is null ? "CMwNod" : classInfo.Inherits);
         }
 
-        var existingSymbolHasIClass = classInfo.TypeSymbol?.Interfaces.Any(x => x.Name == "IClass") ?? false;
+        var existingSymbolHasIClass = typeInfo.InterfaceNames.Any(x => x == "IClass");
         if (!existingSymbolHasIClass)
         {
             inheritanceList.Add("IClass");
@@ -228,19 +204,19 @@ internal class ClassDataSubGenerator
         {
             if (archiveStructureKind.Value == 1) // StructureKind == SeparateReadAndWrite
             {
-                if (classInfo.TypeSymbol is null || classInfo.TypeSymbol.AllInterfaces.Any(x => x.Name == "IReadable") == false)
+                if (typeInfo == ExtractedTypeInfo.Empty || !typeInfo.AllInterfaceNames.Any(x => x == "IReadable"))
                 {
                     inheritanceList.Add("IReadable");
                 }
 
-                if (classInfo.TypeSymbol is null || classInfo.TypeSymbol.AllInterfaces.Any(x => x.Name == "IWritable") == false)
+                if (typeInfo == ExtractedTypeInfo.Empty || !typeInfo.AllInterfaceNames.Any(x => x == "IWritable"))
                 {
                     inheritanceList.Add("IWritable");
                 }
             }
             else
             {
-                if (classInfo.TypeSymbol is null || classInfo.TypeSymbol.AllInterfaces.Any(x => x.Name == "IReadableWritable") == false)
+                if (typeInfo == ExtractedTypeInfo.Empty || !typeInfo.AllInterfaceNames.Any(x => x == "IReadableWritable"))
                 {
                     inheritanceList.Add("IReadableWritable");
                 }
@@ -309,7 +285,7 @@ internal class ClassDataSubGenerator
 
         if (timeSingleStartProp is not null && timeSingleEndProp is not null)
         {
-            if (classInfo.TypeSymbol is null || classInfo.TypeSymbol.AllInterfaces.Any(x => x.Name == "IHasTwoKeys") == false)
+            if (typeInfo == ExtractedTypeInfo.Empty || !typeInfo.AllInterfaceNames.Any(x => x == "IHasTwoKeys"))
             {
                 inheritanceList.Add("CGameCtnMediaBlock.IHasTwoKeys");
             }
@@ -325,7 +301,7 @@ internal class ClassDataSubGenerator
 
         if (keysProp is not null)
         {
-            if (classInfo.TypeSymbol is null || classInfo.TypeSymbol.AllInterfaces.Any(x => x.Name == "IHasKeys") == false)
+            if (typeInfo == ExtractedTypeInfo.Empty || !typeInfo.AllInterfaceNames.Any(x => x == "IHasKeys"))
             {
                 inheritanceList.Add("CGameCtnMediaBlock.IHasKeys");
             }
@@ -358,12 +334,10 @@ internal class ClassDataSubGenerator
     private static void AppendStaticIdMemberLine(
         StringBuilder sb,
         uint id,
-        ImmutableArray<ISymbol> existingMembers, 
+        ExtractedTypeInfo typeInfo,
         SourceProductionContext context)
     {
-        var staticIdSymbol = existingMembers.FirstOrDefault(x => x.IsStatic && x.Name == "Id");
-
-        if (staticIdSymbol is not null)
+        if (typeInfo.HasStaticMember("Id"))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 new DiagnosticDescriptor(
@@ -373,7 +347,7 @@ internal class ClassDataSubGenerator
                 "GBX.NET.Generators",
                 DiagnosticSeverity.Error,
                 isEnabledByDefault: true),
-                staticIdSymbol.Locations.FirstOrDefault()));
+                null));
 
             return;
         }
@@ -399,7 +373,7 @@ internal class ClassDataSubGenerator
         StringBuilder sb,
         ClassDataModel classInfo,
         ArchiveDataModel archiveInfo,
-        ImmutableArray<ISymbol> existingMembers,
+        ExtractedTypeInfo archiveTypeInfo,
         ImmutableDictionary<string, ClassDataModel> classInfos,
         ImmutableDictionary<string, ArchiveDataModel> archiveInfos,
         SourceProductionContext context,
@@ -425,39 +399,42 @@ internal class ClassDataSubGenerator
             doReadMethod = true;
             doWriteMethod = true;
 
-            foreach (var symbol in existingMembers)
+            foreach (var sig in archiveTypeInfo.MethodSignatures)
             {
-                if (symbol is not IMethodSymbol methodSymbol)
-                {
-                    continue;
-                }
-
                 if (!doReadMethod && !doWriteMethod)
                 {
                     break;
                 }
 
-                if (methodSymbol.Name == "Read")
+                // Check for Read method
+                if (sig.EndsWith(")") && (sig.Contains("Read(") || sig.Contains("virtual:Read(")))
                 {
-                    if (!contextual && methodSymbol.Parameters.Length == 2 && methodSymbol.Parameters[0].Type.Name == "GbxReader" && methodSymbol.Parameters[1].Type.Name == nameof(Int32))
+                    var paramPart = sig.Substring(sig.IndexOf('(') + 1, sig.Length - sig.IndexOf('(') - 2);
+                    var parms = paramPart.Split(',');
+
+                    if (!contextual && parms.Length == 2 && parms[0] == "GbxReader" && parms[1] == "Int32")
                     {
                         doReadMethod = false;
                     }
 
-                    if (contextual && methodSymbol.Parameters.Length == 3 && methodSymbol.Parameters[0].Type.Name == "GbxReader" && methodSymbol.Parameters[1].Type.Name == classInfo.Name && methodSymbol.Parameters[2].Type.Name == nameof(Int32))
+                    if (contextual && parms.Length == 3 && parms[0] == "GbxReader" && parms[1] == classInfo.Name && parms[2] == "Int32")
                     {
                         doReadMethod = false;
                     }
                 }
 
-                if (methodSymbol.Name == "Write")
+                // Check for Write method
+                if (sig.EndsWith(")") && (sig.Contains("Write(") || sig.Contains("virtual:Write(")))
                 {
-                    if (!contextual && methodSymbol.Parameters.Length == 2 && methodSymbol.Parameters[0].Type.Name == "GbxWriter" && methodSymbol.Parameters[1].Type.Name == nameof(Int32))
+                    var paramPart = sig.Substring(sig.IndexOf('(') + 1, sig.Length - sig.IndexOf('(') - 2);
+                    var parms = paramPart.Split(',');
+
+                    if (!contextual && parms.Length == 2 && parms[0] == "GbxWriter" && parms[1] == "Int32")
                     {
                         doWriteMethod = false;
                     }
 
-                    if (contextual && methodSymbol.Parameters.Length == 3 && methodSymbol.Parameters[0].Type.Name == "GbxWriter" && methodSymbol.Parameters[1].Type.Name == classInfo.Name && methodSymbol.Parameters[2].Type.Name == nameof(Int32))
+                    if (contextual && parms.Length == 3 && parms[0] == "GbxWriter" && parms[1] == classInfo.Name && parms[2] == "Int32")
                     {
                         doWriteMethod = false;
                     }
@@ -468,20 +445,15 @@ internal class ClassDataSubGenerator
         {
             doReadWriteMethod = true;
 
-            foreach (var methodSymbol in existingMembers.OfType<IMethodSymbol>())
+            if (archiveTypeInfo.HasMethod("ReadWrite", "GbxReaderWriter", "Int32")
+                || archiveTypeInfo.HasVirtualOrOverrideMethod("ReadWrite", "GbxReaderWriter", "Int32"))
             {
-                if (methodSymbol.Name == "ReadWrite" && methodSymbol.Parameters.Length == 2 && methodSymbol.Parameters[0].Type.Name == "GbxReaderWriter" && methodSymbol.Parameters[1].Type.Name == nameof(Int32))
-                {
-                    doReadWriteMethod = false;
-                    break;
-                }
+                doReadWriteMethod = false;
             }
         }
 
-        var existingFields = existingMembers.OfType<IFieldSymbol>()
-            .ToImmutableDictionary(x => x.Name);
-        var existingProps = existingMembers.OfType<IPropertySymbol>()
-            .ToImmutableDictionary(x => x.Name);
+        var existingFieldsDict = archiveTypeInfo.Fields.ToDictionary(x => x.Name, x => x.TypeDisplayString);
+        var existingPropsDict = archiveTypeInfo.Properties.ToDictionary(x => x.Name, x => x.TypeDisplayString);
 
         if (doReadMethod)
         {
@@ -506,7 +478,7 @@ internal class ClassDataSubGenerator
             sb.AppendLine(indent, "    {");
 
             var memberWriter = new MemberSerializationWriter(
-                sb, SerializationType.Read, archiveInfo, existingFields, existingProps, classInfo, classInfos, archiveInfos, autoProperty: true, context);
+                sb, SerializationType.Read, archiveInfo, existingFieldsDict, existingPropsDict, classInfo, classInfos, archiveInfos, autoProperty: true, context);
             memberWriter.Append(indent + 2, archiveInfo.ChunkLDefinition.Members);
 
             sb.AppendLine(indent, "    }");
@@ -535,7 +507,7 @@ internal class ClassDataSubGenerator
             sb.AppendLine(indent, "    {");
 
             var memberWriter = new MemberSerializationWriter(
-                sb, SerializationType.Write, archiveInfo, existingFields, existingProps, classInfo, classInfos, archiveInfos, autoProperty: true, context);
+                sb, SerializationType.Write, archiveInfo, existingFieldsDict, existingPropsDict, classInfo, classInfos, archiveInfos, autoProperty: true, context);
             memberWriter.Append(indent + 2, archiveInfo.ChunkLDefinition.Members);
 
             sb.AppendLine(indent, "    }");
@@ -556,7 +528,7 @@ internal class ClassDataSubGenerator
             sb.AppendLine(indent, "    {");
 
             var memberWriter = new MemberSerializationWriter(
-                sb, SerializationType.ReadWrite, archiveInfo, existingFields, existingProps, classInfo, classInfos, archiveInfos, autoProperty: false, context);
+                sb, SerializationType.ReadWrite, archiveInfo, existingFieldsDict, existingPropsDict, classInfo, classInfos, archiveInfos, autoProperty: false, context);
             memberWriter.Append(indent + 2, archiveInfo.ChunkLDefinition.Members);
 
             sb.AppendLine(indent, "    }");
@@ -567,34 +539,19 @@ internal class ClassDataSubGenerator
     {
         foreach (var enumInfo in classInfo.Enums)
         {
-            if (enumInfo.Value.TypeSymbol is not null)
+            if (enumInfo.Value.TypeInfo != ExtractedTypeInfo.Empty)
             {
-                if (enumInfo.Value.TypeSymbol.TypeKind == TypeKind.Enum)
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        new DiagnosticDescriptor(
-                        "GBXNETGEN008",
-                        "Enum cannot be implemented manually.",
-                        "Enum {0} cannot be implemented manually, it is defined in ChunkL.",
-                        "GBX.NET.Generators",
-                        DiagnosticSeverity.Error,
-                        isEnabledByDefault: true),
-                        enumInfo.Value.TypeSymbol.Locations.FirstOrDefault(),
-                        enumInfo.Key));
-                }
-                else
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        new DiagnosticDescriptor(
-                        "GBXNETGEN009",
-                        "Name collision with nested type.",
-                        "Name collision with nested type: {0}",
-                        "GBX.NET.Generators",
-                        DiagnosticSeverity.Error,
-                        isEnabledByDefault: true),
-                        enumInfo.Value.TypeSymbol.Locations.FirstOrDefault(),
-                        enumInfo.Key));
-                }
+                // TypeInfo exists for this nested type name -- it collides
+                context.ReportDiagnostic(Diagnostic.Create(
+                    new DiagnosticDescriptor(
+                    "GBXNETGEN009",
+                    "Name collision with nested type.",
+                    "Name collision with nested type: {0}",
+                    "GBX.NET.Generators",
+                    DiagnosticSeverity.Error,
+                    isEnabledByDefault: true),
+                    null,
+                    enumInfo.Key));
 
                 continue;
             }
@@ -643,7 +600,6 @@ internal class ClassDataSubGenerator
     private static void AppendArchivesLine(
         StringBuilder sb,
         ClassDataModel classInfo,
-        ImmutableArray<ISymbol> existingMembers,
         ImmutableDictionary<string, ClassDataModel> classInfos,
         ImmutableDictionary<string, ArchiveDataModel> archiveInfos,
         SourceProductionContext context)
@@ -700,15 +656,10 @@ internal class ClassDataSubGenerator
 
         var contextual = archiveInfo.ChunkLDefinition?.Properties.ContainsKey("contextual") == true;
 
-        var archiveGenOptionsAtt = archiveInfo.TypeSymbol?
-            .GetAttributes()
-            .FirstOrDefault(x => x.AttributeClass?.Name == "ArchiveGenerationOptionsAttribute");
+        var archiveTypeInfo = archiveInfo.TypeInfo;
 
-        var archiveStructureKind = (archiveGenOptionsAtt?.NamedArguments
-            .FirstOrDefault(x => x.Key == "StructureKind").Value.Value as int?).GetValueOrDefault();
-
-        var privateSet = (archiveGenOptionsAtt?.NamedArguments
-            .FirstOrDefault(x => x.Key == "PrivateSet").Value.Value as bool?).GetValueOrDefault();
+        var archiveStructureKind = archiveTypeInfo.ArchiveGenOptions?.StructureKind ?? 0;
+        var privateSet = archiveTypeInfo.ArchiveGenOptions?.PrivateSet ?? false;
 
         var autoProperty = false;
 
@@ -742,15 +693,13 @@ internal class ClassDataSubGenerator
         sb.AppendLine();
         sb.AppendLine("    {");
 
-        var existingArchiveMembers = archiveInfo.TypeSymbol?.GetMembers() ?? [];
-
-        var alreadyExistingProperties = existingArchiveMembers.OfType<IPropertySymbol>()
+        var alreadyExistingProperties = archiveTypeInfo.Properties
             .ToDictionary(x => x.Name) ?? [];
 
         var propWriter = new ChunkLPropertiesWriter(sb, classInfo: null, archiveInfo, alreadyExistingProperties, indent: 1, autoProperty, privateSet, context);
         propWriter.Append();
 
-        AppendArchiveMethodsLine(sb, classInfo, archiveInfo, existingArchiveMembers, classInfos, archiveInfos, context, archiveStructureKind, indent: 1, overrideMethods);
+        AppendArchiveMethodsLine(sb, classInfo, archiveInfo, archiveTypeInfo, classInfos, archiveInfos, context, archiveStructureKind, indent: 1, overrideMethods);
 
         sb.AppendLine("    }");
     }
@@ -758,21 +707,21 @@ internal class ClassDataSubGenerator
     private static void AppendChunksLine(
         StringBuilder sb,
         ClassDataModel classInfo,
-        ImmutableArray<ISymbol> existingMembers,
+        ExtractedTypeInfo classTypeInfo,
         ImmutableDictionary<string, ClassDataModel> classInfos,
         ImmutableDictionary<string, ArchiveDataModel> archiveInfos,
         SourceProductionContext context)
     {
         foreach (var chunk in classInfo.HeaderChunks.OrderBy(x => x.Key))
         {
-            AppendChunkLine(sb, chunk.Value, isHeaderChunk: true, existingMembers, classInfo, classInfos, archiveInfos, context);
+            AppendChunkLine(sb, chunk.Value, isHeaderChunk: true, classTypeInfo, classInfo, classInfos, archiveInfos, context);
         }
 
         sb.AppendLine();
 
         foreach (var chunk in classInfo.Chunks.OrderBy(x => x.Key))
         {
-            AppendChunkLine(sb, chunk.Value, isHeaderChunk: false, existingMembers, classInfo, classInfos, archiveInfos, context);
+            AppendChunkLine(sb, chunk.Value, isHeaderChunk: false, classTypeInfo, classInfo, classInfos, archiveInfos, context);
         }
     }
 
@@ -780,7 +729,7 @@ internal class ClassDataSubGenerator
         StringBuilder sb,
         ChunkDataModel chunk,
         bool isHeaderChunk,
-        ImmutableArray<ISymbol> existingMembers,
+        ExtractedTypeInfo classTypeInfo,
         ClassDataModel classInfo,
         ImmutableDictionary<string, ClassDataModel> classInfos,
         ImmutableDictionary<string, ArchiveDataModel> archiveInfos,
@@ -796,23 +745,11 @@ internal class ClassDataSubGenerator
                 "GBX.NET.Generators",
                 DiagnosticSeverity.Error,
                 isEnabledByDefault: true),
-                chunk.TypeSymbol?.Locations.FirstOrDefault()));
+                null));
         }
 
         var expectedChunkName = (isHeaderChunk ? "HeaderChunk" : "Chunk") + chunk.Id.ToString("X8");
-        
-        if (chunk.TypeSymbol?.TypeKind is TypeKind.Enum)
-        {
-            context.ReportDiagnostic(Diagnostic.Create(
-                new DiagnosticDescriptor(
-                "GBXNETGEN005",
-                "Enum cannot be named like a chunk type",
-                "Enum cannot be named like a chunk type",
-                "GBX.NET.Generators",
-                DiagnosticSeverity.Error,
-                isEnabledByDefault: true),
-                chunk.TypeSymbol?.Locations.FirstOrDefault()));
-        }
+        var chunkTypeInfo = chunk.TypeInfo;
 
         sb.AppendLine();
         sb.AppendLine("    /// <summary>");
@@ -854,8 +791,7 @@ internal class ClassDataSubGenerator
 
         sb.AppendLine("    /// </summary>");
 
-        var hasChunkAttribute = chunk.TypeSymbol?.GetAttributes()
-            .Any(x => x.AttributeClass?.Name == "ChunkAttribute") ?? false;
+        var hasChunkAttribute = chunkTypeInfo.HasClassAttribute; // HasClassAttribute is overloaded for ChunkAttribute in ExtractNested
 
         if (!hasChunkAttribute)
         {
@@ -907,7 +843,7 @@ internal class ClassDataSubGenerator
 
         sb.Append("    public partial ");
 
-        var isStructChunk = chunk.TypeSymbol?.IsValueType ?? false;
+        var isStructChunk = chunkTypeInfo.IsValueType;
         sb.Append(isStructChunk ? "struct " : "class ");
 
         if (isHeaderChunk)
@@ -918,7 +854,7 @@ internal class ClassDataSubGenerator
         sb.Append("Chunk");
         sb.Append(chunk.Id.ToString("X8"));
 
-        var hasImplementedIChunk = chunk.TypeSymbol?.AllInterfaces.Any(x => x.Name == "IChunk") == true;
+        var hasImplementedIChunk = chunkTypeInfo.AllInterfaceNames.Any(x => x == "IChunk");
 
         if (chunk.ChunkLDefinition is not null && hasImplementedIChunk)
         {
@@ -930,7 +866,7 @@ internal class ClassDataSubGenerator
                 "GBX.NET.Generators",
                 DiagnosticSeverity.Error,
                 isEnabledByDefault: true),
-                chunk.TypeSymbol?.Locations.FirstOrDefault()));
+                null));
         }
 
         var isVersionableAutomated = chunk.ChunkLDefinition?.IsVersionable == true;
@@ -944,7 +880,7 @@ internal class ClassDataSubGenerator
         {
             if (chunk.ChunkLDefinition?.Properties.TryGetValue("base", out var baseChunkIdStr) == true)
             {
-                if (classInfo.TypeSymbol?.IsValueType == true)
+                if (classTypeInfo.IsValueType)
                 {
                     context.ReportDiagnostic(Diagnostic.Create(
                         new DiagnosticDescriptor(
@@ -954,7 +890,7 @@ internal class ClassDataSubGenerator
                         "GBX.NET.Generators",
                         DiagnosticSeverity.Error,
                         isEnabledByDefault: true),
-                        chunk.TypeSymbol?.Locations.FirstOrDefault()));
+                        null));
                 }
 
                 sb.Append("Chunk");
@@ -968,7 +904,7 @@ internal class ClassDataSubGenerator
             }
             else
             {
-                if (chunk.TypeSymbol?.IsValueType == true)
+                if (chunkTypeInfo.IsValueType)
                 {
                     sb.Append("I");
                 }
@@ -1005,9 +941,7 @@ internal class ClassDataSubGenerator
         sb.AppendLine();
         sb.AppendLine("    {");
 
-        var existingChunkMembers = chunk.TypeSymbol?.GetMembers() ?? [];
-
-        AppendChunkIdMemberLine(sb, existingChunkMembers, chunk.Id, chunk.TypeSymbol?.IsValueType ?? false, context);
+        AppendChunkIdMemberLine(sb, chunkTypeInfo, chunk.Id, chunkTypeInfo.IsValueType, context);
 
         if (isStructChunk)
         {
@@ -1081,21 +1015,15 @@ internal class ClassDataSubGenerator
         }
 
         sb.AppendLine();
-        var fieldsWriter = new ChunkLFieldsWriter(sb, chunk, existingChunkMembers, context);
+        var fieldsWriter = new ChunkLFieldsWriter(sb, chunk, context);
         fieldsWriter.Append();
 
         if (chunk.ChunkLDefinition?.Members.Count > 0 && !chunk.ChunkLDefinition.Properties.ContainsKey("demonstration"))
         {
-            var generationOptionsAtt = chunk.TypeSymbol?.GetAttributes()
-                .FirstOrDefault(x => x.AttributeClass?.Name == "ChunkGenerationOptionsAttribute");
+            var structureKind = chunkTypeInfo.ChunkGenOptions?.StructureKind;
 
-            var structureKind = generationOptionsAtt?.NamedArguments
-                .FirstOrDefault(x => x.Key == "StructureKind").Value.Value as int?;
-
-            var existingFields = existingMembers.OfType<IFieldSymbol>()
-                .ToImmutableDictionary(x => x.Name);
-            var existingProps = existingMembers.OfType<IPropertySymbol>()
-                .ToImmutableDictionary(x => x.Name);
+            var existingFieldsDict = classTypeInfo.Fields.ToDictionary(x => x.Name, x => x.TypeDisplayString);
+            var existingPropsDict = classTypeInfo.Properties.ToDictionary(x => x.Name, x => x.TypeDisplayString);
 
             if (isStructChunk || structureKind == 1) // StructureKind == SeparateReadAndWrite
             {
@@ -1113,7 +1041,7 @@ internal class ClassDataSubGenerator
                 sb.AppendLine("        {");
 
                 var readMemberWriter = new MemberSerializationWriter(
-                    sb, SerializationType.Read, archive: null, existingFields, existingProps, classInfo, classInfos, archiveInfos, autoProperty: true, context);
+                    sb, SerializationType.Read, archive: null, existingFieldsDict, existingPropsDict, classInfo, classInfos, archiveInfos, autoProperty: true, context);
                 readMemberWriter.Append(indent: 3, chunk.ChunkLDefinition.Members);
 
                 sb.AppendLine("        }");
@@ -1131,7 +1059,7 @@ internal class ClassDataSubGenerator
                 sb.AppendLine("        {");
 
                 var writeMemberWriter = new MemberSerializationWriter(
-                    sb, SerializationType.Write, archive: null, existingFields, existingProps, classInfo, classInfos, archiveInfos, autoProperty: true, context);
+                    sb, SerializationType.Write, archive: null, existingFieldsDict, existingPropsDict, classInfo, classInfos, archiveInfos, autoProperty: true, context);
                 writeMemberWriter.Append(indent: 3, chunk.ChunkLDefinition.Members);
 
                 sb.AppendLine("        }");
@@ -1144,8 +1072,8 @@ internal class ClassDataSubGenerator
             }
             else if (structureKind.GetValueOrDefault() == 0)
             {
-                var doReadWriteMethod = !existingChunkMembers.OfType<IMethodSymbol>()
-                    .Any(x => x.Name == "ReadWrite" && x.Parameters.Length == 2 && x.Parameters[0].Type.Name == classInfo.Name && x.Parameters[1].Type.Name == "GbxReaderWriter");
+                var doReadWriteMethod = !chunkTypeInfo.HasMethod("ReadWrite", classInfo.Name, "GbxReaderWriter")
+                    && !chunkTypeInfo.HasVirtualOrOverrideMethod("ReadWrite", classInfo.Name, "GbxReaderWriter");
 
                 if (doReadWriteMethod)
                 {
@@ -1156,7 +1084,7 @@ internal class ClassDataSubGenerator
                     sb.AppendLine("        {");
 
                     var memberWriter = new MemberSerializationWriter(
-                        sb, SerializationType.ReadWrite, archive: null, existingFields, existingProps, classInfo, classInfos, archiveInfos, autoProperty: false, context);
+                        sb, SerializationType.ReadWrite, archive: null, existingFieldsDict, existingPropsDict, classInfo, classInfos, archiveInfos, autoProperty: false, context);
                     memberWriter.Append(indent: 3, chunk.ChunkLDefinition.Members);
 
                     sb.AppendLine("        }");
@@ -1186,11 +1114,9 @@ internal class ClassDataSubGenerator
         sb.AppendLine();
     }
 
-    private static void AppendChunkIdMemberLine(StringBuilder sb, ImmutableArray<ISymbol> existingMembers, uint id, bool isStruct, SourceProductionContext context)
+    private static void AppendChunkIdMemberLine(StringBuilder sb, ExtractedTypeInfo chunkTypeInfo, uint id, bool isStruct, SourceProductionContext context)
     {
-        var existingIdMember = existingMembers.FirstOrDefault(x => x.Name == "Id");
-
-        if (existingIdMember is not null)
+        if (chunkTypeInfo.HasStaticMember("Id") || chunkTypeInfo.Properties.Any(p => p.Name == "Id") || chunkTypeInfo.Fields.Any(f => f.Name == "Id"))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 new DiagnosticDescriptor(
@@ -1200,7 +1126,7 @@ internal class ClassDataSubGenerator
                 "GBX.NET.Generators",
                 DiagnosticSeverity.Error,
                 isEnabledByDefault: true),
-                existingIdMember.Locations.FirstOrDefault()));
+                null));
 
             return;
         }
@@ -1213,16 +1139,9 @@ internal class ClassDataSubGenerator
         sb.AppendLine(";");
     }
 
-    private static void AppendChunkMethodsLine(StringBuilder sb, ClassDataModel classInfo, ImmutableArray<ISymbol> existingMembers)
+    private static void AppendChunkMethodsLine(StringBuilder sb, ClassDataModel classInfo, ExtractedTypeInfo typeInfo)
     {
-        var hasNewChunkMethod = existingMembers
-            .OfType<IMethodSymbol>()
-            .Any(x => !x.IsStatic
-                && x.Name == "NewChunk"
-                && x.ReturnType.Name == "IChunk"
-                && (x.IsOverride || x.IsVirtual)
-                && x.Parameters.Length == 1
-                && x.Parameters[0].Type.Name == nameof(UInt32));
+        var hasNewChunkMethod = typeInfo.HasVirtualOrOverrideMethod("NewChunk", "UInt32");
 
         if (hasNewChunkMethod || classInfo.Chunks.Count == 0)
         {

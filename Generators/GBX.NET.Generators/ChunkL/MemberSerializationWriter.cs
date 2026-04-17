@@ -1,4 +1,4 @@
-﻿using ChunkL.Structure;
+using ChunkL.Structure;
 using GBX.NET.Generators.Extensions;
 using GBX.NET.Generators.Models;
 using Microsoft.CodeAnalysis;
@@ -14,8 +14,8 @@ internal sealed class MemberSerializationWriter
     private readonly SerializationType serializationType;
     private readonly ArchiveDataModel? archive;
     private readonly bool self;
-    private readonly ImmutableDictionary<string, IFieldSymbol> existingFields;
-    private readonly ImmutableDictionary<string, IPropertySymbol> existingProperties;
+    private readonly Dictionary<string, string> existingFields;
+    private readonly Dictionary<string, string> existingProperties;
     private readonly ClassDataModel classInfo;
     private readonly ImmutableDictionary<string, ClassDataModel> classes;
     private readonly ImmutableDictionary<string, ArchiveDataModel> archives;
@@ -25,11 +25,11 @@ internal sealed class MemberSerializationWriter
     private int unknownCounter;
 
     public MemberSerializationWriter(
-        StringBuilder sb, 
+        StringBuilder sb,
         SerializationType serializationType,
         ArchiveDataModel? archive,
-        ImmutableDictionary<string, IFieldSymbol> existingFields,
-        ImmutableDictionary<string, IPropertySymbol> existingProperties,
+        Dictionary<string, string> existingFields,
+        Dictionary<string, string> existingProperties,
         ClassDataModel classInfo,
         ImmutableDictionary<string, ClassDataModel> classes,
         ImmutableDictionary<string, ArchiveDataModel> archives,
@@ -149,7 +149,7 @@ internal sealed class MemberSerializationWriter
 
             return;
         }
-        
+
         if (member is ChunkProperty chunkProperty)
         {
             switch (chunkProperty.Type.PrimaryType)
@@ -541,28 +541,30 @@ internal sealed class MemberSerializationWriter
             return false;
         }
 
-        ITypeSymbol type;
+        string? fieldType;
 
-        if (existingFields.TryGetValue(fieldOrPropName, out var fieldSymbol))
+        if (existingFields.TryGetValue(fieldOrPropName, out var fieldTypeStr))
         {
-            type = fieldSymbol.Type;
+            fieldType = fieldTypeStr;
         }
-        else if (existingProperties.TryGetValue(fieldOrPropName, out var propSymbol))
+        else if (existingProperties.TryGetValue(fieldOrPropName, out var propTypeStr))
         {
-            type = propSymbol.Type;
+            fieldType = propTypeStr;
         }
         else
         {
             return false;
         }
 
-        var fieldType = type.ToDisplayString(new SymbolDisplayFormat(
-            SymbolDisplayGlobalNamespaceStyle.OmittedAsContaining,
-            miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes));
-
         if (fieldType.Length > 0 && fieldType[fieldType.Length - 1] == '?')
         {
             fieldType = fieldType.Substring(0, fieldType.Length - 1);
+        }
+
+        var genericIdx = fieldType.IndexOf('<');
+        if (genericIdx > 0)
+        {
+            fieldType = fieldType.Substring(0, genericIdx);
         }
 
         return fieldType != csharpType;
@@ -846,7 +848,7 @@ internal sealed class MemberSerializationWriter
                 ? (self && isField ? char.ToLowerInvariant(chunkProperty.Name[0]) + chunkProperty.Name.Substring(1) : chunkProperty.Name)
                 : $"{(self && isField ? 'u' : 'U')}{unknownCounter:00}";
         }
-        
+
         if (isField)
         {
             var fieldName = char.ToLowerInvariant(chunkProperty.Name[0]) + chunkProperty.Name.Substring(1);
@@ -858,7 +860,7 @@ internal sealed class MemberSerializationWriter
 
             return fieldName;
         }
-        
+
         return chunkProperty.Name;
     }
 

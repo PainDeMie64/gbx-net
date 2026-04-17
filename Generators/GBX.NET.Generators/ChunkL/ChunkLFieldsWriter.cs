@@ -1,8 +1,7 @@
-﻿using ChunkL.Structure;
+using ChunkL.Structure;
 using GBX.NET.Generators.Extensions;
 using GBX.NET.Generators.Models;
 using Microsoft.CodeAnalysis;
-using System.Collections.Immutable;
 using System.Text;
 
 namespace GBX.NET.Generators.ChunkL;
@@ -11,16 +10,14 @@ internal sealed class ChunkLFieldsWriter
 {
     private readonly StringBuilder sb;
     private readonly ChunkDataModel chunk;
-    private readonly ImmutableArray<ISymbol> existingChunkMembers;
     private readonly SourceProductionContext context;
 
     private readonly int indent = 2;
 
-    public ChunkLFieldsWriter(StringBuilder sb, ChunkDataModel chunk, ImmutableArray<ISymbol> existingChunkMembers, SourceProductionContext context)
+    public ChunkLFieldsWriter(StringBuilder sb, ChunkDataModel chunk, SourceProductionContext context)
     {
         this.sb = sb;
         this.chunk = chunk;
-        this.existingChunkMembers = existingChunkMembers;
         this.context = context;
     }
 
@@ -44,7 +41,7 @@ internal sealed class ChunkLFieldsWriter
                 AppendFieldsRecursive(block.Members, alreadyAddedFields, ref unknownCounter);
                 continue;
             }
-            
+
             if (member is ChunkProperty prop)
             {
                 if (!IsUnknownProperty(prop.Name) || prop.Type.IsKeyword() || alreadyAddedFields.Contains(prop.Name))

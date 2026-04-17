@@ -1,21 +1,20 @@
-using Microsoft.CodeAnalysis;
 using System.Text;
 
 namespace GBX.NET.Generators.Serialization;
 
 internal static class ConstraintWriter
 {
-    public static void AppendConstraints(StringBuilder sb, IMethodSymbol methodSymbol)
+    public static void AppendConstraints(StringBuilder sb, MethodData method)
     {
-        if (methodSymbol.TypeParameters.Length <= 0) return;
+        if (method.TypeParameters.Length <= 0) return;
 
-        foreach (var typeParameter in methodSymbol.TypeParameters)
+        foreach (var typeParameter in method.TypeParameters)
         {
-            if (!typeParameter.HasValueTypeConstraint && typeParameter.ConstraintTypes.IsDefaultOrEmpty && !typeParameter.HasConstructorConstraint)
+            if (!typeParameter.HasValueTypeConstraint && typeParameter.ConstraintTypeDisplays.IsDefaultOrEmpty && !typeParameter.HasConstructorConstraint)
                 continue;
 
             sb.Append(" where ");
-            sb.Append(typeParameter);
+            sb.Append(typeParameter.Name);
             sb.Append(" : ");
 
             if (typeParameter.HasValueTypeConstraint)
@@ -25,10 +24,10 @@ internal static class ConstraintWriter
             else
             {
                 var firstType = true;
-                foreach (var constraintType in typeParameter.ConstraintTypes)
+                foreach (var constraintTypeDisplay in typeParameter.ConstraintTypeDisplays)
                 {
                     if (!firstType) sb.Append(", ");
-                    sb.Append(constraintType);
+                    sb.Append(constraintTypeDisplay);
                     firstType = false;
                 }
             }
@@ -40,7 +39,7 @@ internal static class ConstraintWriter
         }
     }
 
-    public static void AppendTypeParameters(StringBuilder sb, IMethodSymbol method)
+    public static void AppendTypeParameters(StringBuilder sb, MethodData method)
     {
         if (method.TypeParameters.Length == 0) return;
 
@@ -49,7 +48,7 @@ internal static class ConstraintWriter
         foreach (var tp in method.TypeParameters)
         {
             if (!first) sb.Append(", ");
-            sb.Append(tp);
+            sb.Append(tp.Name);
             first = false;
         }
         sb.Append('>');

@@ -1,4 +1,4 @@
-﻿using ChunkL.Structure;
+using ChunkL.Structure;
 using GBX.NET.Generators.Extensions;
 using GBX.NET.Generators.Models;
 using Microsoft.CodeAnalysis;
@@ -12,7 +12,7 @@ internal class ChunkLPropertiesWriter
     private readonly StringBuilder sb;
     private readonly ClassDataModel? classInfo;
     private readonly ArchiveDataModel? archiveInfo;
-    private readonly Dictionary<string, IPropertySymbol> alreadyExistingProperties;
+    private readonly Dictionary<string, NameTypePair> alreadyExistingProperties;
     private readonly int indent;
     private readonly bool autoProperty;
     private readonly bool privateSet;
@@ -23,7 +23,7 @@ internal class ChunkLPropertiesWriter
         StringBuilder sb,
         ClassDataModel? classInfo,
         ArchiveDataModel? archiveInfo,
-        Dictionary<string, IPropertySymbol> alreadyExistingProperties,
+        Dictionary<string, NameTypePair> alreadyExistingProperties,
         int indent,
         bool autoProperty,
         bool privateSet,

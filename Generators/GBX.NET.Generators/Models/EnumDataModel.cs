@@ -1,8 +1,7 @@
-﻿using ChunkL.Structure;
-using Microsoft.CodeAnalysis;
+using ChunkL.Structure;
 
 namespace GBX.NET.Generators.Models;
 
 internal record EnumDataModel(
     EnumDefinition ChunkLDefinition,
-    INamedTypeSymbol? TypeSymbol);
+    ExtractedTypeInfo TypeInfo);

@@ -177,12 +177,7 @@ internal static class ClassManagerSubGenerator
 
         foreach (var classInfo in classInfos)
         {
-            if (classInfo.Value.TypeSymbol is null)
-            {
-                continue;
-            }
-
-            if (!classInfo.Value.TypeSymbol.GetAttributes().Any(x => x.AttributeClass?.Name == "WriteNotSupportedAttribute"))
+            if (!classInfo.Value.TypeInfo.HasWriteNotSupportedAttribute)
             {
                 continue;
             }

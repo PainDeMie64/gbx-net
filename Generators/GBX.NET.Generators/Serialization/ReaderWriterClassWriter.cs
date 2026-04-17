@@ -12,31 +12,33 @@ internal sealed class ReaderWriterClassWriter
         this.sb = sb;
     }
 
-    public void WriteReturnMethod(MethodPair pair, bool isNullableVariant)
+    public void WriteReturnMethod(MethodPairData pair, bool isNullableVariant)
     {
-        var (readerMethod, writerMethod, isNamed) = pair;
+        var readerMethod = pair.ReaderMethod;
+        var writerMethod = pair.WriterMethod;
+        var isNamed = pair.IsNamed;
         var methodType = readerMethod.Name.Substring("Read".Length);
 
-        if (!writerMethod.Parameters.IsEmpty)
+        if (!writerMethod.Parameters.IsDefaultOrEmpty)
             sb.AppendLine("    [return: NotNullIfNotNull(nameof(value))]");
 
         sb.Append("    public ");
-        if (writerMethod.ReturnType.Name == "Task") sb.Append("async ");
+        if (writerMethod.ReturnTypeName == "Task") sb.Append("async ");
 
-        sb.Append(writerMethod.Parameters.Length > 0 && writerMethod.Parameters[0].Type.Name == readerMethod.ReturnType.Name
-            ? writerMethod.Parameters[0].Type : readerMethod.ReturnType);
+        sb.Append(writerMethod.Parameters.Length > 0 && writerMethod.Parameters[0].TypeName == readerMethod.ReturnTypeName
+            ? writerMethod.Parameters[0].TypeDisplay : readerMethod.ReturnTypeDisplay);
         if (isNullableVariant) sb.Append('?');
         sb.Append(' ');
-        sb.Append(isNamed ? methodType : readerMethod.ReturnType.Name);
+        sb.Append(isNamed ? methodType : readerMethod.ReturnTypeName);
         ConstraintWriter.AppendTypeParameters(sb, readerMethod);
         sb.Append('(');
 
         WriteParameters(writerMethod, isNullableVariant);
 
-        if (isNullableVariant && !writerMethod.Parameters.IsEmpty)
+        if (isNullableVariant && !writerMethod.Parameters.IsDefaultOrEmpty)
         {
             sb.Append(", ");
-            sb.Append(writerMethod.Parameters[0].Type);
+            sb.Append(writerMethod.Parameters[0].TypeDisplay);
             sb.Append(" defaultValue");
         }
 
@@ -48,10 +50,10 @@ internal sealed class ReaderWriterClassWriter
         sb.AppendLine();
         sb.AppendLine("    {");
 
-        if (writerMethod.Parameters.IsEmpty && !readerMethod.ReturnsVoid)
+        if (writerMethod.Parameters.IsDefaultOrEmpty && !readerMethod.ReturnsVoid)
         {
             sb.Append("        ");
-            sb.Append(readerMethod.ReturnType);
+            sb.Append(readerMethod.ReturnTypeDisplay);
             sb.AppendLine(" value = default;");
         }
 
@@ -61,7 +63,7 @@ internal sealed class ReaderWriterClassWriter
         if (!readerMethod.ReturnsVoid)
         {
             sb.Append("        return ");
-            sb.Append(writerMethod.Parameters.IsEmpty ? "value" : writerMethod.Parameters[0].Name);
+            sb.Append(writerMethod.Parameters.IsDefaultOrEmpty ? "value" : writerMethod.Parameters[0].Name);
             sb.AppendLine(";");
         }
 
@@ -69,25 +71,27 @@ internal sealed class ReaderWriterClassWriter
         sb.AppendLine();
     }
 
-    public void WriteRefMethod(MethodPair pair, bool isNullableVariant)
+    public void WriteRefMethod(MethodPairData pair, bool isNullableVariant)
     {
-        var (readerMethod, writerMethod, isNamed) = pair;
+        var readerMethod = pair.ReaderMethod;
+        var writerMethod = pair.WriterMethod;
+        var isNamed = pair.IsNamed;
         var methodType = readerMethod.Name.Substring("Read".Length);
 
-        if (writerMethod.ReturnType.Name == "Task") return;
+        if (writerMethod.ReturnTypeName == "Task") return;
 
         sb.Append("    public void ");
-        sb.Append(isNamed ? methodType : readerMethod.ReturnType.Name);
+        sb.Append(isNamed ? methodType : readerMethod.ReturnTypeName);
         ConstraintWriter.AppendTypeParameters(sb, readerMethod);
 
         sb.Append("([NotNullIfNotNull(nameof(value))] ref ");
 
         WriteParameters(writerMethod, isNullableVariant);
 
-        if (isNullableVariant && !writerMethod.Parameters.IsEmpty)
+        if (isNullableVariant && !writerMethod.Parameters.IsDefaultOrEmpty)
         {
             sb.Append(", ");
-            sb.Append(writerMethod.Parameters[0].Type);
+            sb.Append(writerMethod.Parameters[0].TypeDisplay);
             sb.Append(" defaultValue = default");
         }
 
@@ -97,7 +101,7 @@ internal sealed class ReaderWriterClassWriter
         sb.Append(writerMethod.Parameters[0].Name);
         sb.Append(" = ");
 
-        if (writerMethod.ReturnType.Name == "Task") sb.Append("await ");
+        if (writerMethod.ReturnTypeName == "Task") sb.Append("await ");
 
         sb.Append(methodType);
         sb.Append('(');
@@ -117,9 +121,10 @@ internal sealed class ReaderWriterClassWriter
         sb.AppendLine();
     }
 
-    public void WriteArrayMethods(MethodPair pair)
+    public void WriteArrayMethods(MethodPairData pair)
     {
-        var (readerMethod, writerMethod, _) = pair;
+        var readerMethod = pair.ReaderMethod;
+        var writerMethod = pair.WriterMethod;
         var methodType = readerMethod.Name.Substring("Read".Length);
 
         for (var i = 0; i < 2; i++)
@@ -130,19 +135,19 @@ internal sealed class ReaderWriterClassWriter
                 var isLengthVariant = j == 1;
                 var isDeprecVariant = j == 2;
 
-                if (!writerMethod.Parameters.IsEmpty)
+                if (!writerMethod.Parameters.IsDefaultOrEmpty)
                     sb.AppendLine("    [return: NotNullIfNotNull(nameof(value))]");
 
                 sb.Append("    public ");
                 if (isList) sb.Append("List<");
-                sb.Append(readerMethod.ReturnType);
+                sb.Append(readerMethod.ReturnTypeDisplay);
                 sb.Append(isList ? ">? List" : "[]? Array");
                 sb.Append(methodType);
                 if (isDeprecVariant) sb.Append("_deprec");
                 sb.Append('(');
 
                 if (isList) sb.Append("List<");
-                sb.Append(readerMethod.ReturnType);
+                sb.Append(readerMethod.ReturnTypeDisplay);
                 sb.Append(isList ? ">?" : "[]?");
                 sb.Append(" value");
                 sb.Append(isLengthVariant ? ", int length" : " = default");
@@ -150,7 +155,7 @@ internal sealed class ReaderWriterClassWriter
                 sb.AppendLine("    {");
 
                 sb.Append("        if (Reader is not null) ");
-                sb.Append(writerMethod.Parameters.IsEmpty ? "value" : writerMethod.Parameters[0].Name);
+                sb.Append(writerMethod.Parameters.IsDefaultOrEmpty ? "value" : writerMethod.Parameters[0].Name);
                 sb.Append(" = Reader.Read");
                 sb.Append(isList ? "List" : "Array");
                 sb.Append(methodType);
@@ -187,7 +192,7 @@ internal sealed class ReaderWriterClassWriter
 
                 sb.Append("([NotNullIfNotNull(nameof(value))] ref ");
                 if (isList) sb.Append("List<");
-                sb.Append(readerMethod.ReturnType);
+                sb.Append(readerMethod.ReturnTypeDisplay);
                 sb.Append(isList ? ">?" : "[]?");
                 sb.Append(" value");
                 if (isLengthVariant) sb.Append(", int length");
@@ -204,7 +209,7 @@ internal sealed class ReaderWriterClassWriter
         }
     }
 
-    private void WriteReaderCall(IMethodSymbol readerMethod, IMethodSymbol writerMethod)
+    private void WriteReaderCall(MethodData readerMethod, MethodData writerMethod)
     {
         if (readerMethod.ReturnsVoid)
         {
@@ -213,9 +218,9 @@ internal sealed class ReaderWriterClassWriter
         else
         {
             sb.Append("        if (Reader is not null) ");
-            sb.Append(writerMethod.Parameters.IsEmpty ? "value" : writerMethod.Parameters[0].Name);
+            sb.Append(writerMethod.Parameters.IsDefaultOrEmpty ? "value" : writerMethod.Parameters[0].Name);
             sb.Append(" = ");
-            if (readerMethod.ReturnType.Name == "Task") sb.Append("await ");
+            if (readerMethod.ReturnTypeName == "Task") sb.Append("await ");
             sb.Append("Reader.");
         }
 
@@ -224,8 +229,10 @@ internal sealed class ReaderWriterClassWriter
         sb.Append('(');
 
         var first = true;
-        foreach (var parameter in writerMethod.Parameters.Skip(1))
+        var skip = true;
+        foreach (var parameter in writerMethod.Parameters)
         {
+            if (skip) { skip = false; continue; }
             if (!first) sb.Append(", ");
             if (parameter.RefKind == RefKind.In) sb.Append("out ");
             sb.Append(parameter.Name);
@@ -235,9 +242,9 @@ internal sealed class ReaderWriterClassWriter
         sb.AppendLine(");");
     }
 
-    private void WriteWriterCall(IMethodSymbol readerMethod, IMethodSymbol writerMethod, bool isNullableVariant)
+    private void WriteWriterCall(MethodData readerMethod, MethodData writerMethod, bool isNullableVariant)
     {
-        if (writerMethod.ReturnType.Name == "Task")
+        if (writerMethod.ReturnTypeName == "Task")
             sb.Append("        if (Writer is not null) await Writer.");
         else
             sb.Append("        Writer?.");
@@ -258,7 +265,7 @@ internal sealed class ReaderWriterClassWriter
         sb.AppendLine(");");
     }
 
-    private void WriteParameters(IMethodSymbol writerMethod, bool isNullableVariant)
+    private void WriteParameters(MethodData writerMethod, bool isNullableVariant)
     {
         var first = true;
         foreach (var parameter in writerMethod.Parameters)
@@ -267,20 +274,20 @@ internal sealed class ReaderWriterClassWriter
 
             if (isNullableVariant && first)
             {
-                sb.Append(parameter.Type);
+                sb.Append(parameter.TypeDisplay);
                 sb.Append("? ");
                 sb.Append(parameter.Name);
             }
             else if (parameter.RefKind == RefKind.In)
             {
                 sb.Append("ref ");
-                sb.Append(parameter.Type);
+                sb.Append(parameter.TypeDisplay);
                 sb.Append(' ');
                 sb.Append(parameter.Name);
             }
             else
             {
-                sb.Append(parameter);
+                sb.Append(parameter.ParameterDisplay);
             }
 
             WriteDefaultValue(parameter);
@@ -288,17 +295,11 @@ internal sealed class ReaderWriterClassWriter
         }
     }
 
-    private void WriteDefaultValue(IParameterSymbol parameter)
+    private void WriteDefaultValue(ParameterData parameter)
     {
         if (!parameter.HasExplicitDefaultValue) return;
 
         sb.Append(" = ");
-        sb.Append(parameter.ExplicitDefaultValue switch
-        {
-            bool b => b ? "true" : "false",
-            string s => $"\"{s}\"",
-            null => "default",
-            _ => parameter.ExplicitDefaultValue
-        });
+        sb.Append(parameter.DefaultValueDisplay);
     }
 }
